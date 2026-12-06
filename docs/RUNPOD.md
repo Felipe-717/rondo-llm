@@ -17,26 +17,40 @@ These are declared dataset licenses; the cards do not declare the terms of the m
 
 ## Run
 
-Create a CUDA-capable Linux pod, copy the repository, connect persistent storage, then run:
+Create a CUDA-capable Linux pod, copy the repository, connect persistent storage, and review the source cards, revisions, and licenses. Start a persistent shell and run the complete pipeline:
 
 ```bash
+tmux new -s rondo
 export RUN_DIR=/workspace/rondo-run
 export SECONDARY_REVISION=<verified-40-character-sha>
 export SECONDARY_LICENSE='ODC-By-1.0'
-bash scripts/runpod_pipeline.sh setup
-bash scripts/runpod_pipeline.sh verify
-bash scripts/runpod_pipeline.sh data
-bash scripts/runpod_pipeline.sh probe
-# Inspect probe.jsonl throughput and peak_mem_gb before deciding the run length.
-bash scripts/runpod_pipeline.sh train
-bash scripts/runpod_pipeline.sh eval
-bash scripts/runpod_pipeline.sh sample
-bash scripts/runpod_pipeline.sh report
+export SFT_REVISION=<verified-40-character-sha> SFT_LICENSE='Apache-2.0'
+export DPO_REVISION=<verified-40-character-sha> DPO_LICENSE='MIT'
+bash scripts/runpod_pipeline.sh all
 ```
 
-`setup` replaces the workstation-local torch wheel line with the CUDA 12.8 wheel and requires native bf16 and Muon. `verify` runs the FLA tests. `all-pretrain` runs the listed stages in order; it can incur compute and download charges. Every stage appends a console log under `$RUN_DIR/logs`. The trainer retries failed processes up to three times, resuming a checkpoint if present. `source_exhausted` means one mixed source ran out. Keep the same arguments and horizon when resuming.
+`all` runs setup, verify, data, probe, train, eval, sample, report, sft-data, sft, dpo-data, dpo, and report, stopping on the first failure. `all-pretrain` stops after the first report. These stages can incur compute and download charges. Detach from tmux with `Ctrl-b d` and reconnect with `tmux attach -t rondo`.
 
-Defaults: `MAX_BYTES=50000000`, `MAX_DOCS=40000`, `STEPS=1000`, `ACCUM_STEPS=1`, `CONFIG=configs/rondo-fla-200m.json`, `EVAL_EVERY=100`, `LOG_EVERY=10`, `CKPT_EVERY=100`, `SECONDARY_FRACTION=0.25`. `SECONDARY_MANIFEST` defaults to `$RUN_DIR/secondary-prepared/manifest.json`; training uses it when the file exists. Checkpoint, JSONL metrics, evaluation, samples and plots remain in `RUN_DIR`. The probe uses its own checkpoint and should be removed or moved manually before repeating.
+`setup` replaces the workstation-local torch wheel line with the CUDA 12.8 wheel and requires native bf16 and Muon. `verify` runs the FLA tests with `TRITON_F32_DEFAULT=ieee` only for that stage. Every stage appends a console log under `$RUN_DIR/logs`. The trainer retries failed processes up to three times, resuming a checkpoint if present. `source_exhausted` means one mixed source ran out. Keep the same arguments and horizon when resuming. A timeout stops retries; resume using `train` and the same settings. Atomic checkpoints permit resuming from the last saved step, not necessarily the last step executed.
+
+The probe tests each candidate for 15 steps with accumulation 1 and separate checkpoint, JSONL, and output files under `$RUN_DIR/probe/mbN/`. OOM candidates are recorded and skipped; other failures stop the probe. The summary at `$RUN_DIR/probe-summary.json` reports mean valid tokens/s after discarding the first three train records for Triton compilation, peak memory, and status. `$RUN_DIR/best-micro-batch` selects the fastest successful candidate. Move existing candidate directories before repeating so old results cannot be mixed with new ones. A run can end early if the dataset is exhausted, and a candidate without post-warmup measurements is an error.
+
+An optimizer step consumes `MICRO_BATCH * ACCUM_STEPS` windows of at most 512 tokens. Estimated valid tokens per step are `MICRO_BATCH * ACCUM_STEPS * average valid tokens per window`. With `TOKENS_TARGET`, steps are estimated as `ceil(TOKENS_TARGET / estimated valid tokens per step)`. If the selected candidate's summary contains `valid_tokens_per_step`, its measured value divided by its micro-batch supplies the average; otherwise the script assumes 400 valid tokens per window. This is an estimate, not a guarantee of the final token count.
+
+| Variable | Default and purpose |
+| --- | --- |
+| `MICRO_BATCHES` | `4 8 16 32`; probe candidates. |
+| `MICRO_BATCH` | Selected probe result, or `8` if absent; windows per micro-step. |
+| `ACCUM_STEPS` | `max(1, 64 / MICRO_BATCH)` using integer division; micro-steps per optimizer step. |
+| `TOKENS_TARGET` | Empty; when set to a positive integer, estimates `STEPS` from valid tokens. |
+| `STEPS` | `1000`, unless estimated from `TOKENS_TARGET`. |
+| `EVAL_EVERY`, `CKPT_EVERY` | Each defaults to approximately 2% of steps, at least 1. |
+| `LOG_EVERY` | Defaults to approximately 1% of steps, at least 1. |
+| `MAX_HOURS` | Empty; when set, wraps each training attempt in GNU `timeout` using hours. A timeout stops retries. |
+| `AUTO_STOP` | `0`; `1` attempts to stop the pod on success or failure if `runpodctl` and `RUNPOD_POD_ID` exist. The `runpodctl stop pod` command is recalled from memory and **not verified**; check it before relying on it. |
+| `PYTORCH_CUDA_ALLOC_CONF`, `TOKENIZERS_PARALLELISM` | Set by the script to `expandable_segments:True` and `false`, respectively. |
+
+Other defaults: `MAX_BYTES=50000000`, `MAX_DOCS=40000`, `CONFIG=configs/rondo-fla-200m.json`, `SECONDARY_FRACTION=0.25`. `SECONDARY_MANIFEST` defaults to `$RUN_DIR/secondary-prepared/manifest.json`; training uses it when the file exists. Checkpoint, JSONL metrics, evaluation, samples and plots remain in `RUN_DIR`.
 
 Optional post-training:
 

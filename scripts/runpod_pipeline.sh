@@ -2,12 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
-export TRITON_F32_DEFAULT=ieee
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export TOKENIZERS_PARALLELISM=false
 RUN_DIR=${RUN_DIR:-/workspace/rondo-run}
 CONFIG=${CONFIG:-configs/rondo-fla-200m.json}
 MAX_BYTES=${MAX_BYTES:-50000000}; MAX_DOCS=${MAX_DOCS:-40000}
-STEPS=${STEPS:-1000}; ACCUM_STEPS=${ACCUM_STEPS:-1}
-EVAL_EVERY=${EVAL_EVERY:-100}; LOG_EVERY=${LOG_EVERY:-10}; CKPT_EVERY=${CKPT_EVERY:-100}
+STEPS=${STEPS:-1000}; MICRO_BATCHES=${MICRO_BATCHES:-"4 8 16 32"}
+TOKENS_TARGET=${TOKENS_TARGET:-}; MAX_HOURS=${MAX_HOURS:-}; AUTO_STOP=${AUTO_STOP:-0}
 SFT_REPO=${SFT_REPO:-HuggingFaceTB/smol-smoltalk}; SFT_CONFIG=${SFT_CONFIG:-}
 SFT_REVISION=${SFT_REVISION:-}; SFT_LICENSE=${SFT_LICENSE:-}; SFT_MAX_EXAMPLES=${SFT_MAX_EXAMPLES:-10000}; SFT_STEPS=${SFT_STEPS:-500}
 DPO_REPO=${DPO_REPO:-HuggingFaceH4/ultrafeedback_binarized}; DPO_CONFIG=${DPO_CONFIG:-}
@@ -18,6 +19,17 @@ SECONDARY_MANIFEST=${SECONDARY_MANIFEST:-$RUN_DIR/secondary-prepared/manifest.js
 BOOKS_DIR=${BOOKS_DIR:-}; AUTHOR=${AUTHOR:-}; BOOKS_RIGHTS=${BOOKS_RIGHTS:-}; BOOKS_LANGUAGE=${BOOKS_LANGUAGE:-en}
 PRIMARY="$RUN_DIR/prepared/manifest.json"; CHECKPOINT="$RUN_DIR/pretrain.pt"
 mkdir -p "$RUN_DIR/logs"
+auto_stop() {
+  if [[ "$AUTO_STOP" == 1 ]]; then
+    if command -v runpodctl >/dev/null 2>&1 && [[ -n "${RUNPOD_POD_ID:-}" ]]; then
+      echo "AUTO_STOP: stopping pod $RUNPOD_POD_ID with runpodctl"
+      runpodctl stop pod "$RUNPOD_POD_ID" || echo 'AUTO_STOP: pod stop failed' >&2
+    else
+      echo 'AUTO_STOP: runpodctl or RUNPOD_POD_ID unavailable; pod not stopped' >&2
+    fi
+  fi
+}
+trap auto_stop EXIT
 require() { [[ -n "$2" ]] || { echo "Set $1 before this stage" >&2; return 1; }; }
 verify_dir() { python -m scripts.verify_data "$1"; }
 setup() {
@@ -28,7 +40,7 @@ setup() {
   python -m pip install -r "$req" datasets matplotlib
   python -c 'import torch, importlib.metadata as m; print("torch", torch.__version__, "cuda", torch.version.cuda, "fla", m.version("flash-linear-attention")); assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False), "native CUDA bf16 required"; assert hasattr(torch.optim, "Muon"), "torch.optim.Muon required"; print(torch.cuda.get_device_name())'
 }
-verify() { python -m pytest tests/test_fla_gdn.py -q -rs; }
+verify() { TRITON_F32_DEFAULT=ieee python -m pytest tests/test_fla_gdn.py -q -rs; }
 data() {
   python - <<'PY'
 from huggingface_hub import snapshot_download
@@ -57,16 +69,100 @@ PY
 mix_args() { MIX=(); if [[ -f "$SECONDARY_MANIFEST" ]]; then MIX=(--secondary-manifest "$SECONDARY_MANIFEST" --secondary-fraction "$SECONDARY_FRACTION"); fi; }
 probe() {
   mix_args
-  python scripts/train_prepared.py --config "$CONFIG" --manifest "$PRIMARY" --checkpoint "$RUN_DIR/probe.pt" --steps 20 --accum-steps "$ACCUM_STEPS" --log-file "$RUN_DIR/probe.jsonl" --log-every 1 --precision bf16 "${MIX[@]}"
+  local mb dir rc failed=0
+  local -a candidates=()
+  for mb in $MICRO_BATCHES; do
+    [[ "$mb" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid micro-batch: $mb" >&2; return 1; }
+    [[ " ${candidates[*]} " != *" $mb "* ]] || { echo "Duplicate micro-batch: $mb" >&2; return 1; }
+    dir="$RUN_DIR/probe/mb$mb"
+    [[ ! -e "$dir" ]] || { echo "Probe directory already exists: $dir; move it before repeating" >&2; return 1; }
+    candidates+=("$mb")
+  done
+  ((${#candidates[@]})) || { echo 'No probe candidates' >&2; return 1; }
+  for mb in "${candidates[@]}"; do
+    dir="$RUN_DIR/probe/mb$mb"; mkdir -p "$dir"; rc=0
+    python scripts/train_prepared.py --config "$CONFIG" --manifest "$PRIMARY" --checkpoint "$dir/checkpoint.pt" --steps 15 --micro-batch "$mb" --accum-steps 1 --log-file "$dir/train.jsonl" --log-every 1 --precision bf16 "${MIX[@]}" > "$dir/output.log" 2>&1 || rc=$?
+    cat "$dir/output.log"
+    if [[ $rc -eq 0 ]]; then echo ok > "$dir/status"
+    elif grep -Eiq 'out of memory|cuda_error_out_of_memory' "$dir/output.log"; then echo oom > "$dir/status"
+    else echo error > "$dir/status"; failed=1; break
+    fi
+  done
+  python - "$RUN_DIR" "${candidates[@]}" <<'PY'
+import json, pathlib, statistics, sys
+root = pathlib.Path(sys.argv[1])
+summary = []
+for value in sys.argv[2:]:
+    directory = root / 'probe' / ('mb' + value)
+    if not (directory / 'status').exists():
+        continue
+    status = (directory / 'status').read_text().strip()
+    records = []
+    if (directory / 'train.jsonl').exists():
+        with (directory / 'train.jsonl').open(encoding='utf-8') as source:
+            records = [r for line in source if (r := json.loads(line)).get('type') == 'train']
+    steady = records[3:]
+    speeds = [r['tokens_per_sec'] for r in steady if r.get('tokens_per_sec') is not None]
+    peaks = [r['peak_mem_gb'] for r in records if r.get('peak_mem_gb') is not None]
+    valid = [r['valid_tokens_per_step'] for r in steady if r.get('valid_tokens_per_step') is not None]
+    if status == 'ok' and not speeds:
+        status = 'error'
+    result = {'micro_batch': int(value), 'tokens_per_sec': statistics.mean(speeds) if speeds else None,
+              'peak_mem_gb': max(peaks) if peaks else None, 'status': status}
+    if valid:
+        result['valid_tokens_per_step'] = statistics.mean(valid)
+    summary.append(result)
+(root / 'probe-summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+successful = [r for r in summary if r['status'] == 'ok']
+best = root / 'best-micro-batch'
+if successful:
+    best.write_text(str(max(successful, key=lambda r: r['tokens_per_sec'])['micro_batch']) + '\n', encoding='utf-8')
+else:
+    best.unlink(missing_ok=True)
+if not successful or any(r['status'] == 'error' for r in summary):
+    sys.exit(1)
+PY
+  [[ $failed -eq 0 ]]
 }
 train() {
   mix_args
-  local attempt rc output
+  local attempt rc output micro_batch accum_steps steps eval_every ckpt_every log_every
+  micro_batch=${MICRO_BATCH:-}; if [[ -z "$micro_batch" && -f "$RUN_DIR/best-micro-batch" ]]; then micro_batch=$(<"$RUN_DIR/best-micro-batch"); fi
+  micro_batch=${micro_batch:-8}
+  [[ "$micro_batch" =~ ^[1-9][0-9]*$ ]] || { echo 'MICRO_BATCH must be a positive integer' >&2; return 1; }
+  accum_steps=${ACCUM_STEPS:-$((64 / micro_batch > 0 ? 64 / micro_batch : 1))}
+  [[ "$accum_steps" =~ ^[1-9][0-9]*$ ]] || { echo 'ACCUM_STEPS must be a positive integer' >&2; return 1; }
+  steps=$STEPS
+  if [[ -n "$TOKENS_TARGET" ]]; then
+    steps=$(python - "$TOKENS_TARGET" "$micro_batch" "$accum_steps" "$RUN_DIR/probe-summary.json" <<'PY'
+import json, math, pathlib, sys
+target, batch, accum = map(int, sys.argv[1:4])
+if target <= 0:
+    raise ValueError('TOKENS_TARGET must be positive')
+tokens_per_window = 400.0
+source = 'default assumption'
+path = pathlib.Path(sys.argv[4])
+if path.exists():
+    for candidate in json.loads(path.read_text(encoding='utf-8')):
+        if candidate['micro_batch'] == batch and candidate['status'] == 'ok' and candidate.get('valid_tokens_per_step', 0) > 0:
+            tokens_per_window = candidate['valid_tokens_per_step'] / batch
+            source = 'probe estimate'
+            break
+print(f'Estimated tokens per window: {tokens_per_window:.2f} ({source}); estimated steps for {target} valid tokens', file=sys.stderr)
+print(math.ceil(target / (batch * accum * tokens_per_window)))
+PY
+    ) || return 1
+    echo "Estimated STEPS=$steps for TOKENS_TARGET=$TOKENS_TARGET"
+  fi
+  [[ "$steps" =~ ^[1-9][0-9]*$ ]] || { echo 'STEPS must be a positive integer' >&2; return 1; }
+  eval_every=${EVAL_EVERY:-$((steps / 50 > 0 ? steps / 50 : 1))}; ckpt_every=${CKPT_EVERY:-$((steps / 50 > 0 ? steps / 50 : 1))}; log_every=${LOG_EVERY:-$((steps / 100 > 0 ? steps / 100 : 1))}
+  local -a limit=(); [[ -z "$MAX_HOURS" ]] || limit=(timeout "${MAX_HOURS}h")
   for attempt in 0 1 2 3; do
     local resume=(); [[ ! -f "$CHECKPOINT" ]] || resume=(--resume)
     output="$RUN_DIR/logs/train-attempt-$attempt.log"
     rc=0
-    python scripts/train_prepared.py --config "$CONFIG" --manifest "$PRIMARY" --checkpoint "$CHECKPOINT" --steps "$STEPS" --accum-steps "$ACCUM_STEPS" --checkpoint-every "$CKPT_EVERY" --log-file "$RUN_DIR/train.jsonl" --log-every "$LOG_EVERY" --eval-every "$EVAL_EVERY" --precision bf16 "${MIX[@]}" "${resume[@]}" 2>&1 | tee "$output" || rc=$?
+    "${limit[@]}" python scripts/train_prepared.py --config "$CONFIG" --manifest "$PRIMARY" --checkpoint "$CHECKPOINT" --steps "$steps" --micro-batch "$micro_batch" --accum-steps "$accum_steps" --checkpoint-every "$ckpt_every" --log-file "$RUN_DIR/train.jsonl" --log-every "$log_every" --eval-every "$eval_every" --precision bf16 "${MIX[@]}" "${resume[@]}" 2>&1 | tee "$output" || rc=$?
+    if [[ $rc -eq 124 ]]; then echo 'Training timed out; resume from the last checkpoint' >&2; return "$rc"; fi
     if [[ $rc -eq 0 ]] && grep -Eq 'stop_reason=(planned_steps|dataset_exhausted|source_exhausted)( |$)' "$output"; then return 0; fi
     echo "Training attempt $attempt failed or stopped unexpectedly (exit $rc)" >&2
   done
@@ -113,5 +209,6 @@ run_stage() {
 case "${1:-}" in
   setup|verify|probe|data|train|eval|sample|sft-data|sft|dpo-data|dpo|books|style|anneal|report) run_stage "$1" ;;
   all-pretrain) for stage in setup verify data probe train eval sample report; do run_stage "$stage"; done ;;
-  *) echo 'Usage: runpod_pipeline.sh {setup|verify|probe|data|train|eval|sample|sft-data|sft|dpo-data|dpo|books|style|anneal|report|all-pretrain}' >&2; exit 2 ;;
+  all) for stage in setup verify data probe train eval sample report sft-data sft dpo-data dpo report; do run_stage "$stage"; done ;;
+  *) echo 'Usage: runpod_pipeline.sh {setup|verify|probe|data|train|eval|sample|sft-data|sft|dpo-data|dpo|books|style|anneal|report|all-pretrain|all}' >&2; exit 2 ;;
 esac
