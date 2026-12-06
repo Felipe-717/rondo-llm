@@ -134,7 +134,10 @@ class HybridOptimizer(Optimizer):
                 saved_group_ids = saved_group["params"]
                 if len(current_ids) != len(saved_group_ids):
                     raise ValueError("hybrid optimizer parameters do not match")
-                inner_groups.append({**saved_group, "params": current_ids})
+                restored_group = {**saved_group, "params": current_ids}
+                if isinstance(optimizer, torch.optim.AdamW):
+                    restored_group["fused"] = optimizer.param_groups[len(inner_groups)]["fused"]
+                inner_groups.append(restored_group)
                 inner_state.update(
                     (current_id, saved_state[saved_id])
                     for current_id, saved_id in zip(current_ids, saved_group_ids)
@@ -174,7 +177,8 @@ def build_optimizer(
     if groups["adamw"]:
         optimizers.append(
             torch.optim.AdamW(
-                groups["adamw"], lr=adamw_lr, weight_decay=adamw_weight_decay
+                groups["adamw"], lr=adamw_lr, weight_decay=adamw_weight_decay,
+                fused=all(parameter.is_cuda for parameter in groups["adamw"]),
             )
         )
     if not optimizers:
