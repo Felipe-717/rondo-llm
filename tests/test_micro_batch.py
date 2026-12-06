@@ -64,7 +64,7 @@ def test_resume_and_batched_evaluation(tmp_path, monkeypatch):
     monkeypatch.setattr(trainer.importlib.metadata, "version", lambda _: "test")
     train, val = tmp_path / "train", tmp_path / "val"
     train.write_text(''.join(json.dumps({"text": s}) + '\n' for s in ["abcde", "fghij", "klmno", "abcde"]), encoding="utf-8")
-    val.write_text(''.join(json.dumps({"text": s}) + '\n' for s in ["abcde", "fg"]), encoding="utf-8")
+    val.write_text(''.join(json.dumps({"text": s}) + '\n' for s in ["edcba", "fg"]), encoding="utf-8")
     root = tmp_path / "prepared"
     prepare_jsonl(root, train_input=train, validation_input=val, tokenizer=Tokenizer(),
                   tokenizer_name="test", tokenizer_revision="test")
