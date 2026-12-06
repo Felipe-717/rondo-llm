@@ -39,13 +39,17 @@ verify_dir() { python -m scripts.verify_data "$1"; }
 setup() {
   # The requirements file pins a workstation-local torch wheel, unavailable on the pod.
   # Keep a preinstalled torch 2.9.1 of any CUDA build (the pod image may ship cu130); otherwise install the measured cu128 wheel.
+  local keep_cuda_libs
   if python -c 'import sys, torch; sys.exit(torch.__version__.split("+")[0] != "2.9.1")' 2>/dev/null; then
     echo "Using preinstalled torch $(python -c 'import torch; print(torch.__version__)')"
+    keep_cuda_libs=0  # its CUDA libraries come with it; the pinned cu12 nvidia-* wheels would mix two CUDA stacks
   else
+    keep_cuda_libs=1
     python -m pip install --no-cache-dir torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
   fi
   local req; req=$(mktemp); trap 'rm -f "$req"' RETURN
   sed '/^torch @ file:/d' requirements-torch29.txt > "$req"
+  [[ "$keep_cuda_libs" == 1 ]] || sed -i '/^nvidia-/d' "$req"
   python -m pip install --no-cache-dir -r "$req" datasets matplotlib
   python -c 'import torch, importlib.metadata as m; print("torch", torch.__version__, "cuda", torch.version.cuda, "fla", m.version("flash-linear-attention")); assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False), "native CUDA bf16 required"; assert hasattr(torch.optim, "Muon"), "torch.optim.Muon required"; print(torch.cuda.get_device_name())'
 }
