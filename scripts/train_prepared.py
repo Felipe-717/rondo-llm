@@ -158,6 +158,22 @@ def compute_window_loss(model, window, device, autocast_dtype=torch.bfloat16):
     return loss
 
 
+def _batch_loss_sum(model, windows, device, autocast_dtype):
+    if not windows or any(not w["input_ids"] or len(w["input_ids"]) != len(w["target_ids"]) for w in windows):
+        raise ValueError("training windows must contain aligned non-empty input and target IDs")
+    length = max(len(w["input_ids"]) for w in windows)
+    inputs = torch.tensor([w["input_ids"] + [0] * (length - len(w["input_ids"])) for w in windows], dtype=torch.long, device=device)
+    targets = torch.tensor([w["target_ids"] + [-100] * (length - len(w["target_ids"])) for w in windows], dtype=torch.long, device=device)
+    if torch.device(device).type == "cuda":
+        with torch.autocast(device_type="cuda", dtype=autocast_dtype):
+            logits = model(inputs)
+    else:
+        logits = model(inputs)
+    if logits.ndim != 3 or logits.shape[:2] != targets.shape:
+        raise ValueError("model must return [batch, time, vocabulary] logits for each input token")
+    return F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction="sum")
+
+
 def _trained_tokens_at_cursor(dataset, cursor):
     start = dataset.start_cursor()
     if (not isinstance(cursor, dict)
@@ -279,6 +295,7 @@ def train_prepared(
     precision="bf16",
     scaler_factory=None,
     accum_steps=1, log_file=None, log_every=10, eval_every=0, eval_windows=50,
+    micro_batch=1, no_tf32=False, compile_model=False,
 ):
     """Train sequentially on a prepared train split, optionally mixed with a secondary split, and save resumably.
 
@@ -292,8 +309,10 @@ def train_prepared(
     is retried with the reduced loss scale. Skipped steps are counted in the result.
     ``scaler_factory`` overrides the default ``torch.amp.GradScaler("cuda")`` for tests.
     """
-    if any(type(x) is not int or x < 1 for x in (accum_steps, log_every, eval_windows)) or type(eval_every) is not int or eval_every < 0:
+    if any(type(x) is not int or x < 1 for x in (accum_steps, micro_batch, log_every, eval_windows)) or type(eval_every) is not int or eval_every < 0:
         raise ValueError("invalid accumulation, logging, or evaluation interval")
+    if type(no_tf32) is not bool or type(compile_model) is not bool:
+        raise ValueError("no_tf32 and compile_model must be booleans")
     if eval_every and log_file is None:
         raise ValueError("evaluation requires --log-file")
     if precision not in PRECISIONS:
@@ -316,6 +335,8 @@ def train_prepared(
     )
     if accum_steps != 1:
         parameters["accum_steps"] = accum_steps
+    if micro_batch != 1:
+        parameters["micro_batch"] = micro_batch
     weights = _mixture_weights(secondary_manifest_path, secondary_fraction)
     mixed = weights is not None
     config, config_sha256 = _read_config(config_path)
@@ -345,6 +366,8 @@ def train_prepared(
         # Recorded in metadata so resuming with another precision fails the metadata check.
         parameters["precision"] = precision
     device = torch.device(device)
+    if device.type == "cuda" and not no_tf32:
+        torch.set_float32_matmul_precision("high")
     metadata = _metadata(config, config_sha256, dataset, parameters, device, mixture, precision)
 
     model_factory = build_production_model if model_factory is None else model_factory
@@ -395,6 +418,14 @@ def train_prepared(
         step, trained_tokens = 0, 0
         mix_state = MixState(weights=dict(weights)) if mixed else None
         progress = mix_state.to_dict() if mixed else dataset.start_cursor()
+
+    # FLA Triton kernels may cause graph breaks; compile performance has not been measured.
+    forward_model = model
+    if compile_model:
+        try:
+            forward_model = torch.compile(model)
+        except Exception as exc:
+            raise RuntimeError(f"torch.compile failed: {exc}") from exc
 
     context_length = config["context_length"]
     if mixed:
@@ -477,34 +508,47 @@ def train_prepared(
         cpu_rng = torch.get_rng_state()
         cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []
         python_rng = random.getstate()
-        total_loss = total_tokens = 0
+        total_loss = torch.zeros((), device=device)
+        total_tokens = 0
         model.eval()
         try:
             with torch.no_grad():
+                batch = []
                 for index, (window, _) in enumerate(validation.iter_windows(context_length)):
                     if index >= eval_windows:
                         break
-                    count = len(window["target_ids"])
-                    total_loss += compute_window_loss(model, window, device, autocast_dtype).item() * count
-                    total_tokens += count
+                    batch.append(window)
+                    total_tokens += len(window["target_ids"])
+                    if len(batch) == micro_batch:
+                        total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype)
+                        batch = []
+                if batch:
+                    total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype)
         finally:
             torch.set_rng_state(cpu_rng)
             if cuda_rng:
                 torch.cuda.set_rng_state_all(cuda_rng)
             random.setstate(python_rng)
             model.train(was_training)
-        mean = total_loss / total_tokens
+        mean = (total_loss / total_tokens).item()
+        if not math.isfinite(mean):
+            raise RuntimeError("non-finite evaluation loss")
         write_log({"type": "val", "step": step, "val_loss": mean,
                    "val_tokens": total_tokens, "val_ppl": math.exp(min(mean, 700))})
 
     def log_train(norm):
         nonlocal log_time, log_tokens
+        loss_value = last_loss.item()
+        if not math.isfinite(loss_value):
+            raise RuntimeError("non-finite training loss")
         now = time.monotonic()
         elapsed_window = max(now - log_time, 1e-9)
         rates = [group["lr"] for group in optimizer.param_groups]
-        write_log({"type": "train", "step": step, "loss": last_loss,
+        write_log({"type": "train", "step": step, "loss": loss_value,
                    "muon_lr": rates[0], "adamw_lr": rates[-1], "grad_norm": float(norm),
                    "trained_tokens": trained_tokens, "tokens_per_sec": (trained_tokens - log_tokens) / elapsed_window,
+                   "micro_batch": micro_batch, "windows_per_step": micro_batch * accum_steps,
+                   "valid_tokens_per_step": group_tokens,
                    "elapsed_s": now - start_time - saved_seconds,
                    "skipped_steps": checkpoint_scheduler.skipped_steps if scaler is not None else 0,
                    "peak_mem_gb": torch.cuda.max_memory_allocated(device) / 1e9 if device.type == "cuda" else 0.0})
@@ -522,22 +566,35 @@ def train_prepared(
         if pending is None:
             pending = []
             try:
-                for _ in range(accum_steps):
+                for _ in range(accum_steps * micro_batch):
                     pending.append(next(iterator))
             except StopIteration:
                 pending = None
                 stop_reason = exhausted_reason
                 break
         optimizer.zero_grad(set_to_none=True)
-        losses = []
-        for window, _ in pending:
-            loss = compute_window_loss(model, window, device, autocast_dtype)
-            losses.append(loss.item())
-            scaled_loss = loss / accum_steps
-            if scaler is None:
-                scaled_loss.backward()
-            else:
-                scaler.scale(scaled_loss).backward()
+        group_tokens = sum(len(window["target_ids"]) for window, _ in pending)
+        loss_sum = torch.zeros((), device=device)
+        for start in range(0, len(pending), micro_batch):
+            windows = [window for window, _ in pending[start:start + micro_batch]]
+            try:
+                loss = _batch_loss_sum(forward_model, windows, device, autocast_dtype)
+            except Exception as exc:
+                if compile_model:
+                    raise RuntimeError(f"compiled model forward failed: {exc}") from exc
+                raise
+            loss_sum += loss.detach()
+            scaled_loss = loss / group_tokens
+            try:
+                if scaler is None:
+                    scaled_loss.backward()
+                else:
+                    scaler.scale(scaled_loss).backward()
+            except Exception as exc:
+                if compile_model:
+                    raise RuntimeError(f"compiled model backward failed: {exc}") from exc
+                raise
+        torch._assert_async(torch.isfinite(loss_sum), "non-finite training loss")
         if scaler is not None:
             scaler.unscale_(optimizer)
         grad_norm = torch.nn.utils.clip_grad_norm_(
@@ -562,9 +619,9 @@ def train_prepared(
         scheduler.step()
         step += 1
         progress = pending[-1][1]
-        trained_tokens += sum(len(window["target_ids"]) for window, _ in pending)
+        trained_tokens += group_tokens
         pending = None
-        last_loss = sum(losses) / len(losses)
+        last_loss = loss_sum / group_tokens
         if log_file is not None and step % log_every == 0:
             log_train(grad_norm)
         if eval_every and step % eval_every == 0:
@@ -592,7 +649,7 @@ def train_prepared(
         "steps_this_run": step - run_start_step,
         "cursor": progress,
         "trained_tokens": trained_tokens,
-        "last_loss": last_loss,
+        "last_loss": last_loss.item() if last_loss is not None else None,
         "stop_reason": stop_reason,
         "precision": precision,
         "skipped_steps": checkpoint_scheduler.skipped_steps if scaler is not None else 0,
@@ -601,7 +658,7 @@ def train_prepared(
         # After exhaustion the mixer yields nothing more, so the live state is final and carries the
         # exhausted flags. Otherwise report the snapshot for the last trained step, since the
         # lookahead above may have advanced mix_state.
-        final = mix_state if stop_reason == exhausted_reason and accum_steps == 1 else MixState.from_dict(progress)
+        final = mix_state if stop_reason == exhausted_reason and accum_steps * micro_batch == 1 else MixState.from_dict(progress)
         result["mix"] = final.report()
     return result
 
@@ -644,6 +701,9 @@ def main(argv=None):
              "skips non-finite steps, for GPUs without BF16 such as the Colab T4",
     )
     parser.add_argument("--accum-steps", type=int, default=1)
+    parser.add_argument("--micro-batch", type=int, default=1)
+    parser.add_argument("--no-tf32", action="store_true", help="disable enabling high float32 matmul precision")
+    parser.add_argument("--compile", action="store_true", help="compile forward/backward; FLA Triton graph breaks and speed are unmeasured")
     parser.add_argument("--log-file", type=Path)
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--eval-every", type=int, default=0)
@@ -675,6 +735,7 @@ def main(argv=None):
             precision=args.precision,
             accum_steps=args.accum_steps, log_file=args.log_file, log_every=args.log_every,
             eval_every=args.eval_every, eval_windows=args.eval_windows,
+            micro_batch=args.micro_batch, no_tf32=args.no_tf32, compile_model=args.compile,
         )
     except (FileExistsError, FileNotFoundError, ImportError, OSError, RuntimeError, ValueError) as exc:
         parser.error(str(exc))
