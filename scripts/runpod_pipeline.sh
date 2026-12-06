@@ -205,13 +205,24 @@ report() {
   python scripts/plot_training.py --log "$RUN_DIR/train.jsonl" "${extra[@]}" --output-dir "$RUN_DIR/plots"
   { printf '# Run summary\n\n## Evaluation\n\n```json\n'; cat "$RUN_DIR/eval.json"; printf '\n```\n\n## Training\n\n```json\n'; cat "$RUN_DIR/plots/summary.json"; printf '\n```\n'; } > "$RUN_DIR/RESUMEN.md"
 }
+export_stage() {
+  # Container disk only: bundle every deliverable into one tar so it can be pulled off the pod with scp before the pod is stopped.
+  local f out="$RUN_DIR/rondo-export.tar"; local -a files=()
+  for f in pretrain.pt sft.pt dpo.pt style.pt train.jsonl sft-log.jsonl dpo-log.jsonl style-log.jsonl eval.json samples.jsonl sft-samples.jsonl RESUMEN.md probe-summary.json plots logs; do
+    [[ -e "$RUN_DIR/$f" ]] && files+=("$f") || true
+  done
+  ((${#files[@]})) || { echo 'Nothing to export' >&2; return 1; }
+  tar -cf "$out" -C "$RUN_DIR" "${files[@]}"
+  ls -l "$out"; sha256sum "$out"
+  echo "Download with: scp -P <port> root@<host>:$out ."
+}
 run_stage() {
-  local stage=$1 fn=${1//-/_}; [[ "$fn" != eval ]] || fn=eval_stage
+  local stage=$1 fn=${1//-/_}; [[ "$fn" != eval ]] || fn=eval_stage; [[ "$fn" != export ]] || fn=export_stage
   "$fn" 2>&1 | tee -a "$RUN_DIR/logs/$stage.log"
 }
 case "${1:-}" in
-  setup|verify|probe|data|train|eval|sample|sft-data|sft|dpo-data|dpo|books|style|anneal|report) run_stage "$1" ;;
+  setup|verify|probe|data|train|eval|sample|sft-data|sft|dpo-data|dpo|books|style|anneal|report|export) run_stage "$1" ;;
   all-pretrain) for stage in setup verify data probe train eval sample report; do run_stage "$stage"; done ;;
-  all) for stage in setup verify data probe train eval sample report sft-data sft dpo-data dpo report; do run_stage "$stage"; done ;;
-  *) echo 'Usage: runpod_pipeline.sh {setup|verify|probe|data|train|eval|sample|sft-data|sft|dpo-data|dpo|books|style|anneal|report|all-pretrain|all}' >&2; exit 2 ;;
+  all) for stage in setup verify data probe train eval sample report sft-data sft dpo-data dpo report export; do run_stage "$stage"; done ;;
+  *) echo 'Usage: runpod_pipeline.sh {setup|verify|probe|data|train|eval|sample|sft-data|sft|dpo-data|dpo|books|style|anneal|report|export|all-pretrain|all}' >&2; exit 2 ;;
 esac
