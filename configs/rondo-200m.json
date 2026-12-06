@@ -1,0 +1,10 @@
+{
+  "vocab_size": 49152,
+  "width": 1184,
+  "n_heads": 16,
+  "loops": 3,
+  "context_length": 512,
+  "bigram_buckets": 37888,
+  "trigram_buckets": 37888,
+  "memory_dim": 128
+}

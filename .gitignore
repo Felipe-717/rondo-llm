@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv*/
+data/
+runs/
+tmp/
+dist/
+.codex-dialogo/
+*.pt
+.local-deps/

@@ -1,0 +1,4 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.8.0
+flash-linear-attention[cuda]==0.5.2
+pytest

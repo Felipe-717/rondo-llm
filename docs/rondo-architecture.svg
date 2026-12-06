@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1450" viewBox="0 0 1600 1450" role="img" aria-labelledby="title desc">
+  <title id="title">Rondo language model architecture</title>
+  <desc id="desc">Current reference data flow with causal n-gram memory, two GDN prelude blocks, a four-block shared core run three times with prelude reinjection, two coda blocks, and tied token embeddings. A separate panel lists provisional 200M configuration dimensions.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#425c70"/></marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#326caa"/></marker>
+    <style>
+      text { font-family: 'Segoe UI', Arial, sans-serif; fill: #203447; }
+      .title { font-size: 42px; font-weight: 700; letter-spacing: -1px; }
+      .subtitle { font-size: 19px; fill: #617487; }
+      .label { font-size: 21px; font-weight: 700; }
+      .small { font-size: 17px; fill: #526a7d; }
+      .tiny { font-size: 15px; fill: #526a7d; }
+      .white { fill: #fff; }
+      .tag { font-size: 15px; font-weight: 700; letter-spacing: 1px; }
+      .line { fill: none; stroke: #425c70; stroke-width: 3; marker-end: url(#arrow); }
+      .blue-line { fill: none; stroke: #326caa; stroke-width: 3; marker-end: url(#arrowBlue); }
+      .dash { stroke-dasharray: 7 6; }
+    </style>
+  </defs>
+  <rect width="1600" height="1450" fill="#f6f8fa"/>
+  <text x="80" y="78" class="title">Rondo architecture</text>
+  <text x="80" y="112" class="subtitle">Causal language model · current reference wiring and provisional 200M configuration</text>
+  <rect x="80" y="145" width="1440" height="1190" rx="24" fill="#fff" stroke="#dce5eb" stroke-width="2"/>
+
+  <rect x="112" y="176" width="200" height="32" rx="16" fill="#e6f3ef"/>
+  <text x="212" y="198" text-anchor="middle" class="tag" fill="#26765d">CURRENT REFERENCE</text>
+  <text x="112" y="236" class="small">Implemented PyTorch data flow · fixed three passes shown</text>
+
+  <!-- Main stream -->
+  <rect x="594" y="270" width="260" height="58" rx="12" fill="#263e53"/>
+  <text x="724" y="306" text-anchor="middle" class="label white">Input token IDs</text>
+  <path d="M724 328V353" class="line"/>
+  <rect x="564" y="355" width="320" height="76" rx="14" fill="#e8f0fa" stroke="#a4bfdd" stroke-width="2"/>
+  <text x="724" y="387" text-anchor="middle" class="label">Token embedding</text>
+  <text x="724" y="412" text-anchor="middle" class="small">shared weight matrix E</text>
+  <path d="M724 431V505" class="line"/>
+  <circle cx="724" cy="522" r="17" fill="#fff" stroke="#425c70" stroke-width="2.5"/>
+  <text x="724" y="529" text-anchor="middle" class="label">+</text>
+
+  <!-- Conditional memory -->
+  <path d="M854 299H1010V350" class="line"/>
+  <rect x="920" y="355" width="390" height="145" rx="14" fill="#fff4e5" stroke="#e8c38b" stroke-width="2"/>
+  <text x="1115" y="386" text-anchor="middle" class="label">Causal n-gram memory</text>
+  <text x="1115" y="413" text-anchor="middle" class="small">hash bigrams + trigrams → separate tables</text>
+  <text x="1115" y="439" text-anchor="middle" class="small">concatenate → project → sigmoid gate</text>
+  <text x="1115" y="469" text-anchor="middle" class="tiny">optional · gate is computed from token embeddings</text>
+  <path d="M884 393H906V456H920" class="line"/>
+  <path d="M1115 500V522H744" class="line"/>
+  <path d="M724 539V565" class="line"/>
+
+  <!-- Prelude -->
+  <rect x="534" y="567" width="380" height="130" rx="16" fill="#edf6f2" stroke="#a7cfbf" stroke-width="2"/>
+  <text x="558" y="596" class="tag" fill="#26765d">PRELUDE · UNSHARED</text>
+  <rect x="558" y="613" width="155" height="56" rx="10" fill="#cce8da"/>
+  <rect x="735" y="613" width="155" height="56" rx="10" fill="#cce8da"/>
+  <text x="635" y="647" text-anchor="middle" class="label">GDN</text>
+  <text x="812" y="647" text-anchor="middle" class="label">GDN</text>
+  <path d="M713 641H735" class="line"/>
+  <path d="M724 697V740" class="line"/>
+  <circle cx="724" cy="757" r="17" fill="#fff" stroke="#326caa" stroke-width="2.5"/>
+  <text x="724" y="764" text-anchor="middle" class="label" fill="#326caa">+</text>
+  <text x="758" y="764" class="tiny">passes 2–3 only</text>
+
+  <!-- Core feedback and reinjection -->
+  <path d="M724 774V806" class="line"/>
+  <rect x="470" y="808" width="508" height="168" rx="16" fill="#edf3fb" stroke="#a4bfdd" stroke-width="2"/>
+  <text x="494" y="839" class="tag" fill="#326caa">SHARED CORE · SAME WEIGHTS EACH PASS</text>
+  <rect x="494" y="858" width="98" height="58" rx="10" fill="#cce8da"/>
+  <rect x="606" y="858" width="98" height="58" rx="10" fill="#cce8da"/>
+  <rect x="718" y="858" width="98" height="58" rx="10" fill="#cce8da"/>
+  <rect x="830" y="858" width="124" height="58" rx="10" fill="#d7e5f7"/>
+  <text x="543" y="893" text-anchor="middle" class="label">GDN</text>
+  <text x="655" y="893" text-anchor="middle" class="label">GDN</text>
+  <text x="767" y="893" text-anchor="middle" class="label">GDN</text>
+  <text x="892" y="893" text-anchor="middle" class="label">Attention</text>
+  <path d="M592 887H606 M704 887H718 M816 887H830" class="line"/>
+  <text x="724" y="951" text-anchor="middle" class="small">3 passes · full backpropagation</text>
+  <path d="M724 976V1019" class="line"/>
+  <path d="M978 892H1060V757H743" class="blue-line"/>
+  <text x="1077" y="815" class="small" fill="#326caa">core output</text>
+  <text x="1077" y="839" class="small" fill="#326caa">to next pass</text>
+  <path d="M534 715H390V757H704" class="blue-line dash"/>
+  <path d="M534 715H724" fill="none" stroke="#326caa" stroke-width="3" stroke-dasharray="7 6"/>
+  <circle cx="724" cy="715" r="4" fill="#326caa"/>
+  <text x="128" y="743" class="small" fill="#326caa">prelude output</text>
+  <text x="128" y="767" class="small" fill="#326caa">reinject on later passes</text>
+
+  <!-- Coda and output -->
+  <rect x="534" y="1021" width="380" height="125" rx="16" fill="#f0f5f7" stroke="#c5d6df" stroke-width="2"/>
+  <text x="558" y="1051" class="tag" fill="#526a7d">CODA · UNSHARED</text>
+  <rect x="558" y="1067" width="155" height="54" rx="10" fill="#cce8da"/>
+  <rect x="735" y="1067" width="155" height="54" rx="10" fill="#d7e5f7"/>
+  <text x="635" y="1100" text-anchor="middle" class="label">GDN</text>
+  <text x="812" y="1100" text-anchor="middle" class="label">Attention</text>
+  <path d="M713 1094H735" class="line"/>
+  <path d="M724 1146V1170" class="line"/>
+  <rect x="564" y="1172" width="320" height="84" rx="14" fill="#e8f0fa" stroke="#a4bfdd" stroke-width="2"/>
+  <text x="724" y="1205" text-anchor="middle" class="label">Final RMSNorm → LM head</text>
+  <text x="724" y="1231" text-anchor="middle" class="small">logits over vocabulary</text>
+  <path d="M564 393H325V1214H564" class="blue-line dash"/>
+  <text x="132" y="1134" class="small" fill="#326caa">tied weights E</text>
+  <text x="132" y="1158" class="tiny">embedding ↔ LM head</text>
+
+  <!-- Explanatory panel -->
+  <rect x="1005" y="1021" width="440" height="235" rx="16" fill="#f7f9fb" stroke="#dce5eb" stroke-width="2"/>
+  <text x="1030" y="1054" class="label">Inside each sequence block</text>
+  <text x="1030" y="1086" class="small">x ← x + mixer(RMSNorm(x))</text>
+  <text x="1030" y="1114" class="small">x ← x + SwiGLU(RMSNorm(x))</text>
+  <text x="1030" y="1152" class="tiny">Attention: causal SDPA, RoPE, Q/K RMSNorm.</text>
+  <text x="1030" y="1176" class="tiny">GDN: readable, sequential PyTorch reference.</text>
+  <text x="1030" y="1200" class="tiny">Memory can mask document boundaries, but</text>
+  <text x="1030" y="1224" class="tiny">RondoLM does not pass boundary markers.</text>
+
+  <!-- Configuration strip -->
+  <rect x="80" y="1360" width="1440" height="62" rx="14" fill="#fff4e5" stroke="#e8c38b" stroke-width="2"/>
+  <text x="104" y="1386" class="tag" fill="#9a6322">PLANNED 200M · PROVISIONAL CONFIG</text>
+  <text x="104" y="1408" class="tiny">width 1,184 · 16 heads · vocab 49,152 · context 512 · memory 37,888 + 37,888 buckets × 128 · 3 passes · ~203.0M unique parameters*</text>
+  <text x="80" y="1442" class="tiny">* Estimate for current reference components; tokenizer, optimized implementation and final dimensions remain unverified. Sources: rondo/model.py, gdn.py, memory.py and configs/rondo-200m.json.</text>
+</svg>

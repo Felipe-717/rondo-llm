@@ -1,0 +1,35 @@
+# Dataset research for Rondo 196M
+
+**Snapshot: 2026-11-22.** Rondo's provisional production config counts 196,014,881 parameters; the production data pipeline and training throughput are not yet verified ([project phases](../PHASES.md)). This is a source review only; no dataset was downloaded.
+
+## Recommended sources
+
+| Stage | Hugging Face source and access | License and limits |
+|---|---|---|
+| English pretraining | [`HuggingFaceFW/fineweb-edu`](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu), public; `sample-10BT` can be streamed with `datasets`. | ODC-By 1.0; use is also subject to [Common Crawl terms](https://commoncrawl.org/terms-of-use/). English web text scored for educational value, not rights-cleared or uniformly high quality. Treat the sample as a source pool, not a required token target. [Card](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) · [paper](https://arxiv.org/abs/2406.17557) |
+| Spanish or multilingual pretraining | [`HuggingFaceFW/fineweb-2`](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2), public; select `spa_Latn` and stream a bounded number of documents. | ODC-By 1.0 plus Common Crawl terms. The Spanish subset is large; there is no small pre-sampled config. The authors warn filtering quality varies by language and recommend language-specific review. Prefer this over English-only FineWeb-Edu if Spanish is a target. [Card and usage](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) · [paper](https://arxiv.org/abs/2506.20920) |
+| Optional code pretraining | [`HuggingFaceTB/smollm-corpus`, `python-edu`](https://huggingface.co/datasets/HuggingFaceTB/smollm-corpus), public metadata. | The 7.68M rows contain blob IDs and provenance, **not code text**. Content is fetched separately from Software Heritage; the card estimates about six hours on a 16-core AWS instance. Source files come from The Stack v2 and retain their original license obligations; access is gated by terms, bulk download needs an agreement, and validated removals must be honored. Keep out of the first run until retrieval, license tracking, and cost are addressed. [SmolLM corpus card](https://huggingface.co/datasets/HuggingFaceTB/smollm-corpus) · [The Stack v2 terms](https://huggingface.co/datasets/bigcode/the-stack-v2) |
+| SFT | [`HuggingFaceTB/smol-smoltalk`](https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk), public; 460k train and 24k test examples, conversational `messages`. | Hub card declares Apache-2.0; English and synthetic. This subset is explicitly adapted for models below 1B and omits some advanced/task-specific material. Keep its `source` field and check upstream terms for any rows retained; the broader SmolTalk card says existing component datasets keep their original licenses. [Card](https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk) · [SmolTalk card](https://huggingface.co/datasets/HuggingFaceTB/smoltalk) |
+| Preference tuning | [`HuggingFaceH4/ultrafeedback_binarized`](https://huggingface.co/datasets/HuggingFaceH4/ultrafeedback_binarized), public; use `train_prefs` / `test_prefs` (about 61k / 2k pairs). | Hub card declares MIT. `chosen` is the highest GPT-4 overall score; `rejected` is randomly selected from the other three model outputs. These are AI-judged English preferences, not human consensus or Rondo-specific style labels. The card records earlier label and benchmark-contamination fixes; pin a reviewed current revision, not the documented older revision. [Card](https://huggingface.co/datasets/HuggingFaceH4/ultrafeedback_binarized) · [UltraFeedback paper](https://proceedings.mlr.press/v235/cui24f.html) |
+
+Example access patterns for a future run (not executed here):
+
+```python
+load_dataset("HuggingFaceFW/fineweb-edu", "sample-10BT", split="train", streaming=True, revision=PINNED_SHA)
+load_dataset("HuggingFaceTB/smol-smoltalk", split="train", revision=PINNED_SHA)
+load_dataset("HuggingFaceH4/ultrafeedback_binarized", split="train_prefs", revision=PINNED_SHA)
+```
+
+## Practical handoff
+
+1. **Pretrain:** choose English FineWeb-Edu or a language-matched FineWeb2 subset. Stream only as needed; set the token budget after measuring end-to-end throughput and approved compute. Pin dataset revisions, preserve document IDs/source/license metadata, deduplicate before splitting, and hold out documents (not random chunks). The repo's proposed Python-Edu mix is conditional on fetching and auditing the actual file contents.
+2. **SFT:** use the small-model Smol-SmolTalk subset as a baseline, format with one pinned chat template, and train loss on assistant responses only when the template supports the required generation markers ([TRL SFT docs](https://huggingface.co/docs/trl/sft_trainer)). Hold out the provided test split.
+3. **DPO:** start from the SFT checkpoint and use its frozen copy as the reference with chosen/rejected pairs. TRL can precompute reference log-probabilities to free reference-model memory during training, at the cost of a preprocessing pass and cached values ([TRL DPO docs](https://huggingface.co/docs/trl/dpo_trainer)). A short SFT→DPO sequence is directly documented for SmolLM2-135M/360M, making it a useful small-model precedent, not a guaranteed Rondo result ([SmolLM2 paper](https://arxiv.org/abs/2502.02737)).
+4. **Style:** generic SmolTalk and UltraFeedback do not define Rondo's desired voice. For the requested Camus-inspired demo, use original writing or material explicitly licensed for the intended use; do not assume an edition or translation is public domain. Put target style examples in SFT and, only if needed, create high-confidence same-prompt preference pairs from authorized material. Keep style evaluation prompts disjoint and retain separate base/SFT/style checkpoints. DPO is the simplest baseline; reference-free SimPO is a reasonable later ablation, but its published evidence is not specific to 196M models ([SimPO paper](https://arxiv.org/abs/2405.14734)).
+
+## Limits and decisions
+
+- The 196M parameter count alone does not determine an adequate token count or quality. The SFT and DPO recipes above are small-model precedents; neither makes general knowledge or capacity appear during post-training.
+- FineWeb datasets are web-crawl collections under their dataset terms, not a guarantee that each source page is cleared for every downstream use. The Stack v2 has per-file original licenses and access/removal conditions. Hub license metadata is not a substitute for recording provenance and reviewing intended use.
+- Smol-SmolTalk and UltraFeedback are English. If Spanish conversation quality is required, plan Spanish SFT and style evaluation data as well as Spanish pretraining; do not infer that a multilingual corpus alone supplies Spanish assistant behavior.
+- Practical baseline: FineWeb-Edu stream → Smol-SmolTalk SFT → limited UltraFeedback DPO; switch base-text source if Spanish is in scope, and defer Python-Edu until its content and licensing path is implemented. Validate every handoff on held-out language, domain, and style prompts before scaling.

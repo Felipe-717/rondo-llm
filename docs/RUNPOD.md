@@ -1,0 +1,76 @@
+# RunPod pipeline
+
+This is a plan for an RTX 4090 pod with 24 GB and native bf16. Run commands from the repository root. Preserve `/workspace/rondo-run` on a persistent volume and back it up before terminating a pod. The scripts do not provision a pod or impose a spending cap.
+
+## Datasets and provenance
+
+| Dataset | Declared dataset license | Revision |
+| --- | --- | --- |
+| HuggingFaceFW/fineweb-edu, sample-10BT | ODC-By 1.0; Common Crawl terms also apply | `87f09149ef4734204d70ed1d046ddc9ca3f2b8f9` is pinned in the existing project |
+| HuggingFaceTB/smollm-corpus, cosmopedia-v2 | ODC-By | Set `SECONDARY_REVISION` to a verified commit SHA |
+| HuggingFaceTB/smol-smoltalk | Apache-2.0 | Set `SFT_REVISION` to a verified commit SHA |
+| HuggingFaceH4/ultrafeedback_binarized | MIT | Set `DPO_REVISION` to a verified commit SHA |
+
+These are declared dataset licenses; the cards do not declare the terms of the models that generated synthetic data. Review source cards and intended use. The user selects and verifies commit SHAs at download time; set the corresponding license variables explicitly. The FineWeb revision above is the existing project pin. Nothing is downloaded during preparation of this script.
+
+`acquire_data.py` now takes `--license` (recorded in the manifest) and `--synthesize-ids` (names rows `row-<n>` by stream order for sources without an `id` column, such as Cosmopedia; stable only for a pinned revision). `data` uses both for the secondary dataset, so set `SECONDARY_REVISION` (full commit SHA) and `SECONDARY_LICENSE`, and optionally `SECONDARY_MAX_BYTES`/`SECONDARY_MAX_DOCS`. Not measured: that the `cosmopedia-v2` config streams with these arguments. A verified existing prepared manifest is reused. A failed partial preparation needs manual inspection; it is not overwritten.
+
+## Run
+
+Create a CUDA-capable Linux pod, copy the repository, connect persistent storage, then run:
+
+```bash
+export RUN_DIR=/workspace/rondo-run
+export SECONDARY_REVISION=<verified-40-character-sha>
+export SECONDARY_LICENSE='ODC-By-1.0'
+bash scripts/runpod_pipeline.sh setup
+bash scripts/runpod_pipeline.sh verify
+bash scripts/runpod_pipeline.sh data
+bash scripts/runpod_pipeline.sh probe
+# Inspect probe.jsonl throughput and peak_mem_gb before deciding the run length.
+bash scripts/runpod_pipeline.sh train
+bash scripts/runpod_pipeline.sh eval
+bash scripts/runpod_pipeline.sh sample
+bash scripts/runpod_pipeline.sh report
+```
+
+`setup` replaces the workstation-local torch wheel line with the CUDA 12.8 wheel and requires native bf16 and Muon. `verify` runs the FLA tests. `all-pretrain` runs the listed stages in order; it can incur compute and download charges. Every stage appends a console log under `$RUN_DIR/logs`. The trainer retries failed processes up to three times, resuming a checkpoint if present. `source_exhausted` means one mixed source ran out. Keep the same arguments and horizon when resuming.
+
+Defaults: `MAX_BYTES=50000000`, `MAX_DOCS=40000`, `STEPS=1000`, `ACCUM_STEPS=1`, `CONFIG=configs/rondo-fla-200m.json`, `EVAL_EVERY=100`, `LOG_EVERY=10`, `CKPT_EVERY=100`, `SECONDARY_FRACTION=0.25`. `SECONDARY_MANIFEST` defaults to `$RUN_DIR/secondary-prepared/manifest.json`; training uses it when the file exists. Checkpoint, JSONL metrics, evaluation, samples and plots remain in `RUN_DIR`. The probe uses its own checkpoint and should be removed or moved manually before repeating.
+
+Optional post-training:
+
+```bash
+export SFT_REVISION=<verified-commit-sha> SFT_LICENSE='Apache-2.0'
+bash scripts/runpod_pipeline.sh sft-data
+bash scripts/runpod_pipeline.sh sft
+export DPO_REVISION=<verified-commit-sha> DPO_LICENSE='MIT'
+bash scripts/runpod_pipeline.sh dpo-data
+bash scripts/runpod_pipeline.sh dpo
+```
+
+Override `SFT_REPO`, `SFT_CONFIG`, `SFT_MAX_EXAMPLES`, `SFT_STEPS`, `DPO_REPO`, `DPO_CONFIG`, `DPO_MAX_EXAMPLES` and `DPO_STEPS` as needed. The preference split defaults to `train_prefs`. SFT and DPO output separate checkpoints. Review source cards and record licenses and revisions before downloads.
+
+## Optional books and style
+
+Supply at least two UTF-8 `.txt` or `.md` files, one per work, and your own rights statement. No book is downloaded and rights are not inferred. The last filename in sorted order is entirely held out for validation; the rest are train. Preparation groups complete paragraphs, retains an oversized paragraph intact, discards short fragments, and records file hashes and the split in the manifest.
+
+```bash
+export BOOKS_DIR=/workspace/my-books AUTHOR='Author name'
+export BOOKS_RIGHTS='My basis for using these texts'
+export BOOKS_LANGUAGE=en # en, es, or fr
+bash scripts/runpod_pipeline.sh books
+bash scripts/runpod_pipeline.sh style
+```
+
+The style checkpoint is `$RUN_DIR/style.pt`, separate from the general SFT checkpoint. `style.validation.jsonl` holds the reserved works. The current SFT trainer has no explicit validation-file option, so the style stage disables its internal random split; evaluate the held-out file separately when tooling supports it. The tokenizer is English-focused; French and Spanish may need more tokens, but the difference is not measured.
+
+## Annealing limitation
+
+The requested final quality-mix anneal is not implemented by the current trainer: changing the mixture on resume is rejected, and starting a new run cannot initialize from pretrained weights. `anneal` fails clearly rather than silently training a new model. Trainer support is needed before using a prepared secondary manifest and an annealing fraction (suggested 0.1) for that phase. Normal pretraining defaults to 0.25.
+
+## Measured and unmeasured
+
+The existing project identifies an IEEE Triton setting for its FLA parity gate and pins the tokenizer and FineWeb revisions. This pipeline has not been run on a 4090: throughput, memory, quality, duration, prices and total cost are not measured. Check current pod pricing and volume charges in RunPod before launch. As an unmeasured proposal for approximately $13 credit, reserve 10% for setup and verification, 10% for a probe, 60% for pretraining, 15% for post-training and evaluation, and 5% as a buffer. Adjust after the probe; these are not cost estimates.
+
+When finished, save checkpoints and logs to durable storage, stop all processes, then stop or terminate the pod in the RunPod console. Verify that the pod is stopped and check whether any retained volume continues to incur storage charges.
