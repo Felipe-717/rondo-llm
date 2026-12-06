@@ -37,7 +37,12 @@ require() { [[ -n "$2" ]] || { echo "Set $1 before this stage" >&2; return 1; };
 verify_dir() { python -m scripts.verify_data "$1"; }
 setup() {
   # The requirements file pins a workstation-local torch wheel, unavailable on the pod.
-  python -m pip install --no-cache-dir torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+  # Keep a preinstalled torch 2.9.1 of any CUDA build (the pod image may ship cu130); otherwise install the measured cu128 wheel.
+  if python -c 'import sys, torch; sys.exit(torch.__version__.split("+")[0] != "2.9.1")' 2>/dev/null; then
+    echo "Using preinstalled torch $(python -c 'import torch; print(torch.__version__)')"
+  else
+    python -m pip install --no-cache-dir torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+  fi
   local req; req=$(mktemp); trap 'rm -f "$req"' RETURN
   sed '/^torch @ file:/d' requirements-torch29.txt > "$req"
   python -m pip install --no-cache-dir -r "$req" datasets matplotlib
