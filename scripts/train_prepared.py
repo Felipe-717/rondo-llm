@@ -158,10 +158,13 @@ def compute_window_loss(model, window, device, autocast_dtype=torch.bfloat16):
     return loss
 
 
-def _batch_loss_sum(model, windows, device, autocast_dtype):
+def _batch_loss_sum(model, windows, device, autocast_dtype, pad_to=None):
+    # pad_to fixes the sequence length so Triton kernels see one shape (measured ~1.4x tokens/s on an RTX 3050 vs per-batch lengths).
     if not windows or any(not w["input_ids"] or len(w["input_ids"]) != len(w["target_ids"]) for w in windows):
         raise ValueError("training windows must contain aligned non-empty input and target IDs")
     length = max(len(w["input_ids"]) for w in windows)
+    if pad_to:
+        length = max(length, pad_to)
     inputs = torch.tensor([w["input_ids"] + [0] * (length - len(w["input_ids"])) for w in windows], dtype=torch.long, device=device)
     targets = torch.tensor([w["target_ids"] + [-100] * (length - len(w["target_ids"])) for w in windows], dtype=torch.long, device=device)
     if torch.device(device).type == "cuda":
@@ -428,6 +431,7 @@ def train_prepared(
             raise RuntimeError(f"torch.compile failed: {exc}") from exc
 
     context_length = config["context_length"]
+    pad_to = context_length if torch.device(device).type == "cuda" else None
     if mixed:
         if resume:
             _validate_mix_progress(mix_state, {PRIMARY: dataset, SECONDARY: secondary}, trained_tokens)
@@ -520,10 +524,10 @@ def train_prepared(
                     batch.append(window)
                     total_tokens += len(window["target_ids"])
                     if len(batch) == micro_batch:
-                        total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype)
+                        total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype, pad_to)
                         batch = []
                 if batch:
-                    total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype)
+                    total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype, pad_to)
         finally:
             torch.set_rng_state(cpu_rng)
             if cuda_rng:
@@ -578,7 +582,7 @@ def train_prepared(
         for start in range(0, len(pending), micro_batch):
             windows = [window for window, _ in pending[start:start + micro_batch]]
             try:
-                loss = _batch_loss_sum(forward_model, windows, device, autocast_dtype)
+                loss = _batch_loss_sum(forward_model, windows, device, autocast_dtype, pad_to)
             except Exception as exc:
                 if compile_model:
                     raise RuntimeError(f"compiled model forward failed: {exc}") from exc

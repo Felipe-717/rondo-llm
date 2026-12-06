@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export TOKENIZERS_PARALLELISM=false
+# The trainer requires this to be set and records it in checkpoints; tf32 dots are fast on Ampere/Ada. verify uses ieee for the FLA test tolerances.
+export TRITON_F32_DEFAULT=${TRITON_F32_DEFAULT:-tf32}
 RUN_DIR=${RUN_DIR:-/workspace/rondo-run}
 CONFIG=${CONFIG:-configs/rondo-fla-200m.json}
 MAX_BYTES=${MAX_BYTES:-50000000}; MAX_DOCS=${MAX_DOCS:-40000}
