@@ -22,6 +22,7 @@ from rondo.chat import encode_conversation
 from rondo.data import TOKENIZER_REVISION, load_local_tokenizer
 from rondo.inference import load_model_for_inference
 from rondo.optim import build_optimizer, build_wsd_scheduler
+from rondo.progress import emit, progress_line
 
 
 def sha256(path):
@@ -227,6 +228,8 @@ def train(args, *, mode='sft'):
                'elapsed_s': now - start - saved_seconds, 'skipped_steps': 0,
                'peak_mem_gb': torch.cuda.max_memory_allocated(device) / 1e9 if device.type == 'cuda' else 0.0,
                'micro_batch': args.micro_batch, 'samples_per_step': samples_per_step, **metrics})
+        emit(progress_line(mode, step, total, now - start - saved_seconds,
+                           f"loss {loss:.4f} | {(tokens - logged_tokens) / max(now - log_time, 1e-9):,.0f} tok/s | gnorm {float(norm):.2f}"))
         log_time, logged_tokens, last_logged = now, tokens, step
     model.train()
     ordered = []

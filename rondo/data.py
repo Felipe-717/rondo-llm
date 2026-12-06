@@ -6,7 +6,10 @@ import math
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
+
+from rondo.progress import Ticker, emit, progress_line
 
 
 TOKENIZER_NAME = "HuggingFaceTB/SmolLM-135M"
@@ -187,9 +190,12 @@ def prepare_jsonl(
 
     def process_file(split, path, assign_split=None):
         digest = hashlib.sha256()
+        size, ticker, t0 = max(path.stat().st_size, 1), Ticker(10.0), time.monotonic()
         with path.open("rb") as source:
             for line_number, raw_line in enumerate(source, 1):
                 digest.update(raw_line)
+                if ticker.due():
+                    emit(progress_line(f"prepare {split}", source.tell(), size, time.monotonic() - t0, f"{line_number:,} docs"))
                 try:
                     row = json.loads(raw_line.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:

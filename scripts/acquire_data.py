@@ -19,9 +19,15 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from rondo.progress import Ticker, emit, progress_line
 
 SCRIPT_VERSION = "1"
 SPLIT_SALT = "acquire-data-v1"
@@ -72,6 +78,7 @@ def acquire(rows, output_dir, *, validation_fraction, max_documents, max_bytes, 
     counts = {"rows_read": 0, "invalid": 0, "duplicates": 0, "written": {"train": 0, "validation": 0}}
     written_bytes = {"train": 0, "validation": 0}
     seen = set()
+    ticker, t0 = Ticker(10.0), time.monotonic()
     source = rows if max_documents is None else itertools.islice(rows, max_documents)
     output_dir.mkdir(parents=True, exist_ok=True)
     temp_paths = {}
@@ -107,6 +114,10 @@ def acquire(rows, output_dir, *, validation_fraction, max_documents, max_bytes, 
             seen.add(digest)
             written_bytes[split] += size
             counts["written"][split] += 1
+            if ticker.due():
+                done, total = (sum(written_bytes.values()), max_bytes) if max_bytes else (counts["rows_read"], max_documents)
+                emit(progress_line("acquire", done, total, time.monotonic() - t0,
+                                   f"{counts['rows_read']:,} rows | {sum(written_bytes.values()) / 1e6:,.1f} MB written"))
         for handle in handles.values():
             handle.flush()
             os.fsync(handle.fileno())

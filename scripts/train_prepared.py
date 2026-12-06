@@ -27,6 +27,7 @@ from rondo.fla_gdn import FLA_VERSION
 from rondo.memory import HASH_VERSION
 from rondo.mix import PRIMARY, SECONDARY, MixState, mix_samples
 from rondo.optim import build_optimizer, build_wsd_scheduler
+from rondo.progress import emit, progress_line
 
 
 DEFAULT_GRAD_CLIP = 1.0
@@ -556,6 +557,10 @@ def train_prepared(
                    "elapsed_s": now - start_time - saved_seconds,
                    "skipped_steps": checkpoint_scheduler.skipped_steps if scaler is not None else 0,
                    "peak_mem_gb": torch.cuda.max_memory_allocated(device) / 1e9 if device.type == "cuda" else 0.0})
+        emit(progress_line("train", step, total_steps, now - start_time - saved_seconds,
+                           f"loss {loss_value:.4f} | {(trained_tokens - log_tokens) / elapsed_window:,.0f} tok/s | "
+                           f"gnorm {float(norm):.2f} | {trained_tokens:,} tokens | skipped {checkpoint_scheduler.skipped_steps if scaler is not None else 0}",
+                           start=run_start_step))
         log_time, log_tokens = now, trained_tokens
 
     model.train()

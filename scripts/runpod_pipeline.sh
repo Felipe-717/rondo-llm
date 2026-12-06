@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export TOKENIZERS_PARALLELISM=false
+export PYTHONUNBUFFERED=1  # progress lines reach tmux/tee immediately
 # The trainer requires this to be set and records it in checkpoints; tf32 dots are fast on Ampere/Ada. verify uses ieee for the FLA test tolerances.
 export TRITON_F32_DEFAULT=${TRITON_F32_DEFAULT:-tf32}
 RUN_DIR=${RUN_DIR:-/workspace/rondo-run}
@@ -36,10 +37,10 @@ require() { [[ -n "$2" ]] || { echo "Set $1 before this stage" >&2; return 1; };
 verify_dir() { python -m scripts.verify_data "$1"; }
 setup() {
   # The requirements file pins a workstation-local torch wheel, unavailable on the pod.
-  python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+  python -m pip install --no-cache-dir torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
   local req; req=$(mktemp); trap 'rm -f "$req"' RETURN
   sed '/^torch @ file:/d' requirements-torch29.txt > "$req"
-  python -m pip install -r "$req" datasets matplotlib
+  python -m pip install --no-cache-dir -r "$req" datasets matplotlib
   python -c 'import torch, importlib.metadata as m; print("torch", torch.__version__, "cuda", torch.version.cuda, "fla", m.version("flash-linear-attention")); assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False), "native CUDA bf16 required"; assert hasattr(torch.optim, "Muon"), "torch.optim.Muon required"; print(torch.cuda.get_device_name())'
 }
 verify() { TRITON_F32_DEFAULT=ieee python -m pytest tests/test_fla_gdn.py -q -rs; }
@@ -83,8 +84,8 @@ probe() {
   ((${#candidates[@]})) || { echo 'No probe candidates' >&2; return 1; }
   for mb in "${candidates[@]}"; do
     dir="$RUN_DIR/probe/mb$mb"; mkdir -p "$dir"; rc=0
-    python scripts/train_prepared.py --config "$CONFIG" --manifest "$PRIMARY" --checkpoint "$dir/checkpoint.pt" --steps 15 --micro-batch "$mb" --accum-steps 1 --log-file "$dir/train.jsonl" --log-every 1 --precision bf16 "${MIX[@]}" > "$dir/output.log" 2>&1 || rc=$?
-    cat "$dir/output.log"
+    python scripts/train_prepared.py --config "$CONFIG" --manifest "$PRIMARY" --checkpoint "$dir/checkpoint.pt" --steps 15 --micro-batch "$mb" --accum-steps 1 --log-file "$dir/train.jsonl" --log-every 1 --precision bf16 "${MIX[@]}" 2>&1 | tee "$dir/output.log" || rc=$?
+    rm -f "$dir"/checkpoint.pt*  # each probe checkpoint is ~1.8 GB; only the JSONL and status are needed
     if [[ $rc -eq 0 ]]; then echo ok > "$dir/status"
     elif grep -Eiq 'out of memory|cuda_error_out_of_memory' "$dir/output.log"; then echo oom > "$dir/status"
     else echo error > "$dir/status"; failed=1; break
