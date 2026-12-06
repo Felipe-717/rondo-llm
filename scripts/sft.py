@@ -62,17 +62,26 @@ def split_examples(rows, fraction):
 
 
 def response_logp(model, encoded, device):
-    ids, labels = encoded
-    inputs = torch.tensor(ids[:-1], dtype=torch.long, device=device).unsqueeze(0)
-    targets = torch.tensor(labels[1:], dtype=torch.long, device=device)
-    if not (targets != -100).any():
+    scores, counts = batch_response_logp(model, [encoded], device)
+    return scores[0], counts[0]
+
+
+def batch_response_logp(model, examples, device):
+    if not examples:
+        raise ValueError('batch must not be empty')
+    counts = [sum(label != -100 for label in labels[1:]) for _, labels in examples]
+    if any(count == 0 for count in counts):
         raise ValueError('example has no predictable assistant tokens after truncation')
+    width = max(len(ids) - 1 for ids, _ in examples)
+    inputs = torch.tensor([ids[:-1] + [0] * (width - len(ids) + 1) for ids, _ in examples],
+                          dtype=torch.long, device=device)
+    targets = torch.tensor([labels[1:] + [-100] * (width - len(labels) + 1) for _, labels in examples],
+                           dtype=torch.long, device=device)
     context = torch.autocast('cuda', dtype=torch.bfloat16) if torch.device(device).type == 'cuda' else nullcontext()
     with context:
-        logits = model(inputs)[0].float()
-    mask = targets != -100
-    values = F.log_softmax(logits, dim=-1)[mask, targets[mask]]
-    return values.sum(), int(mask.sum())
+        logits = model(inputs).float()
+    losses = F.cross_entropy(logits.transpose(1, 2), targets, ignore_index=-100, reduction='none')
+    return -losses.sum(dim=1), counts
 
 
 def atomic_save(path, payload):
@@ -89,7 +98,7 @@ def atomic_save(path, payload):
 
 
 def train(args, *, mode='sft'):
-    if any(x < 1 for x in (args.accum_steps, args.log_every, args.save_every, args.epochs)) or args.eval_every < 0:
+    if any(x < 1 for x in (args.accum_steps, args.micro_batch, args.log_every, args.save_every, args.epochs)) or args.eval_every < 0:
         raise ValueError('step intervals and epochs must be positive; eval-every must be nonnegative')
     if args.steps is not None and args.steps < 1:
         raise ValueError('steps must be positive')
@@ -113,6 +122,8 @@ def train(args, *, mode='sft'):
     device = torch.device(args.device)
     if device.type == 'cuda' and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
         raise ValueError('CUDA with native bf16 support is required')
+    if device.type == 'cuda':
+        torch.set_float32_matmul_precision('high')
     model = load_model_for_inference(source, args.config, device)
     tokenizer = load_local_tokenizer()
     if mode == 'dpo':
@@ -137,7 +148,8 @@ def train(args, *, mode='sft'):
         raise ValueError('no usable training conversations after truncation')
     if args.eval_every and not validation:
         raise ValueError('validation split has no usable examples')
-    groups = len(training) * args.epochs // args.accum_steps
+    samples_per_step = args.micro_batch * args.accum_steps
+    groups = len(training) * args.epochs // samples_per_step
     total = min(args.steps, groups) if args.steps is not None else groups
     if total < 1:
         raise ValueError('not enough examples for one accumulation group')
@@ -159,18 +171,17 @@ def train(args, *, mode='sft'):
         duration = time.monotonic() - before
         saved_seconds += duration
         log_time += duration
-    def measure(item):
+    def measure(items):
         if mode == 'sft':
-            score, count = response_logp(model, item, device)
-            return -score / count, count, {}
-        chosen, rejected = item
-        pc, nc = response_logp(model, chosen, device)
-        pr, nr = response_logp(model, rejected, device)
+            scores, counts = batch_response_logp(model, items, device)
+            return -scores, counts, {}
+        examples = [item[0] for item in items] + [item[1] for item in items]
+        policy, counts = batch_response_logp(model, examples, device)
         with torch.no_grad():
-            rc, _ = response_logp(reference, chosen, device)
-            rr, _ = response_logp(reference, rejected, device)
-        loss, margin, accuracy = dpo_loss(pc, pr, rc, rr, args.beta)
-        return loss, nc + nr, {'reward_margin': margin.item(), 'reward_accuracy': accuracy.item()}
+            ref, _ = batch_response_logp(reference, examples, device)
+        size = len(items)
+        loss, margin, accuracy = dpo_loss(policy[:size], policy[size:], ref[:size], ref[size:], args.beta)
+        return loss, [counts[i] + counts[i + size] for i in range(size)], {'reward_margin': margin, 'reward_accuracy': accuracy}
     start = time.monotonic()
     log_time, logged_tokens, tokens, last_logged, last_val, saved_seconds = start, 0, 0, 0, 0, 0.0
     def write(record):
@@ -189,18 +200,21 @@ def train(args, *, mode='sft'):
         model.eval()
         try:
             with torch.no_grad():
-                results = [measure(item) for item in validation]
+                results = [measure(validation[i:i + args.micro_batch])
+                           for i in range(0, len(validation), args.micro_batch)]
         finally:
             torch.set_rng_state(cpu_rng)
             random.setstate(python_rng)
             if cuda_rng is not None:
                 torch.cuda.set_rng_state_all(cuda_rng)
             model.train(was_training)
-        loss = sum(x[0].item() for x in results) / len(results)
+        loss = sum((values / torch.tensor(counts, device=device) if mode == 'sft' else values).sum().item()
+                   for values, counts, _ in results) / len(validation)
         record = {'type': 'val', 'step': step, 'val_loss': loss,
-                  'val_tokens': sum(x[1] for x in results), 'val_ppl': math.exp(min(loss, 700))}
+                  'val_tokens': sum(sum(x[1]) for x in results), 'val_ppl': math.exp(min(loss, 700))}
         if mode == 'dpo':
-            record.update({key: sum(x[2][key] for x in results) / len(results) for key in ('reward_margin', 'reward_accuracy')})
+            record.update({key: sum(x[2][key].sum().item() for x in results) / len(validation)
+                           for key in ('reward_margin', 'reward_accuracy')})
         write(record)
         last_val = step
     def log(step, loss, norm, metrics):
@@ -211,7 +225,8 @@ def train(args, *, mode='sft'):
                'adamw_lr': rates[-1], 'grad_norm': float(norm), 'trained_tokens': tokens,
                'tokens_per_sec': (tokens - logged_tokens) / max(now - log_time, 1e-9),
                'elapsed_s': now - start - saved_seconds, 'skipped_steps': 0,
-               'peak_mem_gb': torch.cuda.max_memory_allocated(device) / 1e9 if device.type == 'cuda' else 0.0, **metrics})
+               'peak_mem_gb': torch.cuda.max_memory_allocated(device) / 1e9 if device.type == 'cuda' else 0.0,
+               'micro_batch': args.micro_batch, 'samples_per_step': samples_per_step, **metrics})
         log_time, logged_tokens, last_logged = now, tokens, step
     model.train()
     ordered = []
@@ -221,21 +236,25 @@ def train(args, *, mode='sft'):
         ordered.extend(shuffled)
     for step in range(1, total + 1):
         optimizer.zero_grad(set_to_none=True)
+        group = ordered[(step-1)*samples_per_step:step*samples_per_step]
+        group_tokens = sum(sum(label != -100 for label in item[1][1:]) for item in group) if mode == 'sft' else 0
         results = []
-        for item in ordered[(step-1)*args.accum_steps:step*args.accum_steps]:
-            loss, count, metrics = measure(item)
-            if not torch.isfinite(loss):
-                raise RuntimeError('non-finite loss')
-            (loss / args.accum_steps).backward()
-            results.append((loss.item(), count, metrics))
-        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
+        for i in range(0, len(group), args.micro_batch):
+            losses, counts, metrics = measure(group[i:i + args.micro_batch])
+            loss = losses.sum() / (group_tokens if mode == 'sft' else samples_per_step)
+            torch._assert_async(torch.isfinite(loss), 'non-finite loss')
+            loss.backward()
+            results.append((loss.detach(), sum(counts), metrics))
+        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        torch._assert_async(torch.isfinite(norm), 'non-finite gradient norm')
         optimizer.step()
         if scheduler:
             scheduler.step()
         tokens += sum(x[1] for x in results)
-        mean_loss = sum(x[0] for x in results) / len(results)
-        metrics = {key: sum(x[2][key] for x in results) / len(results) for key in results[0][2]}
-        if step % args.log_every == 0:
+        if step % args.log_every == 0 or step == total:
+            mean_loss = sum(x[0] for x in results).item()
+            metrics = {key: (sum(x[2][key].sum() for x in results) / samples_per_step).item()
+                       for key in results[0][2]}
             log(step, mean_loss, norm, metrics)
         if args.eval_every and step % args.eval_every == 0:
             evaluate(step)
@@ -257,6 +276,7 @@ def parser_for(mode):
     parser.add_argument('--pretrained' if mode == 'sft' else '--sft', required=True)
     parser.add_argument('--steps', type=int)
     parser.add_argument('--accum-steps', type=int, default=1)
+    parser.add_argument('--micro-batch', type=int, default=1)
     # Smaller rates reduce disruption to pretrained weights during SFT.
     parser.add_argument('--lr-muon', type=float, default=0.005)
     parser.add_argument('--lr-adamw', type=float, default=1e-4 if mode == 'sft' else 5e-7)
