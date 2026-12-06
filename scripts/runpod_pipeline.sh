@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export TOKENIZERS_PARALLELISM=false
+export PIP_BREAK_SYSTEM_PACKAGES=1  # disposable pod image with an externally-managed system Python (PEP 668)
 export PYTHONUNBUFFERED=1  # progress lines reach tmux/tee immediately
 # The trainer requires this to be set and records it in checkpoints; tf32 dots are fast on Ampere/Ada. verify uses ieee for the FLA test tolerances.
 export TRITON_F32_DEFAULT=${TRITON_F32_DEFAULT:-tf32}
