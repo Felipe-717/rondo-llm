@@ -189,7 +189,7 @@ sft_data() {
   python scripts/acquire_sft.py --repo "$SFT_REPO" "${config[@]}" --revision "$SFT_REVISION" --license "$SFT_LICENSE" --max-examples "$SFT_MAX_EXAMPLES" --output "$RUN_DIR/sft.jsonl" --download
 }
 sft() {
-  python scripts/sft.py --config "$CONFIG" --pretrained "$CHECKPOINT" --data "$RUN_DIR/sft.jsonl" --output "$RUN_DIR/sft.pt" --steps "$SFT_STEPS" --log-file "$RUN_DIR/sft-log.jsonl"
+  python scripts/sft.py --config "$CONFIG" --pretrained "$CHECKPOINT" --data "$RUN_DIR/sft.jsonl" --output "$RUN_DIR/sft.pt" --steps "$SFT_STEPS" --micro-batch "${SFT_MICRO_BATCH:-16}" --accum-steps "${SFT_ACCUM:-2}" --eval-every "${SFT_EVAL_EVERY:-100}" --save-every "${SFT_SAVE_EVERY:-300}" --log-file "$RUN_DIR/sft-log.jsonl"
   python scripts/sample.py --config "$CONFIG" --checkpoint "$RUN_DIR/sft.pt" --prompts-file scripts/sample_prompts.txt --chat --output "$RUN_DIR/sft-samples.jsonl"
 }
 dpo_data() {
@@ -197,7 +197,7 @@ dpo_data() {
   local config=(); [[ -z "$DPO_CONFIG" ]] || config=(--config "$DPO_CONFIG")
   python scripts/acquire_sft.py --repo "$DPO_REPO" "${config[@]}" --revision "$DPO_REVISION" --license "$DPO_LICENSE" --split train_prefs --format preference --max-examples "$DPO_MAX_EXAMPLES" --output "$RUN_DIR/dpo.jsonl" --download
 }
-dpo() { python scripts/dpo.py --config "$CONFIG" --sft "$RUN_DIR/sft.pt" --data "$RUN_DIR/dpo.jsonl" --output "$RUN_DIR/dpo.pt" --steps "$DPO_STEPS" --log-file "$RUN_DIR/dpo-log.jsonl"; }
+dpo() { python scripts/dpo.py --config "$CONFIG" --sft "$RUN_DIR/sft.pt" --data "$RUN_DIR/dpo.jsonl" --output "$RUN_DIR/dpo.pt" --steps "$DPO_STEPS" --micro-batch "${DPO_MICRO_BATCH:-8}" --accum-steps "${DPO_ACCUM:-4}" --eval-every "${DPO_EVAL_EVERY:-50}" --save-every "${DPO_SAVE_EVERY:-100}" --log-file "$RUN_DIR/dpo-log.jsonl"; }
 books() {
   require BOOKS_DIR "$BOOKS_DIR"; require AUTHOR "$AUTHOR"; require BOOKS_RIGHTS "$BOOKS_RIGHTS"
   python scripts/prepare_books.py --input-dir "$BOOKS_DIR" --output "$RUN_DIR/books.jsonl" --author "$AUTHOR" --rights-statement "$BOOKS_RIGHTS" --language "$BOOKS_LANGUAGE"
