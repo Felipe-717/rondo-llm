@@ -86,19 +86,31 @@ class SequenceBlock(nn.Module):
         x = x + update
         return x + self.ffn(self.ffn_norm(x))
 
-    def forward_attnres(self, blocks: list[torch.Tensor], partial: torch.Tensor | None,
-                        reads: Sequence["DepthAttention"]) -> torch.Tensor:
+    def forward_attnres(self, blocks: list[torch.Tensor], keys: list[torch.Tensor],
+                        partial: torch.Tensor | None, reads: Sequence["DepthAttention"]) -> torch.Tensor:
         """One block step under Block AttnRes; returns the updated intra-block partial sum."""
-        h = reads[0](blocks if partial is None else [*blocks, partial])
+        if partial is None:
+            h = reads[0](blocks, keys)
+        else:
+            h = reads[0]([*blocks, partial], [*keys, unit_rms(partial)])
         update = self.mixer(self.mixer_norm(h))
         partial = update if partial is None else partial + update
-        return partial + self.ffn(self.ffn_norm(reads[1]([*blocks, partial])))
+        h = reads[1]([*blocks, partial], [*keys, unit_rms(partial)])
+        return partial + self.ffn(self.ffn_norm(h))
+
+
+def unit_rms(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+    """RMS-normalized x in FP32, without a weight."""
+    x = x.float()
+    return x * torch.rsqrt(x.square().mean(dim=-1, keepdim=True) + eps)
 
 
 class DepthAttention(nn.Module):
     """Softmax over depth with one learned pseudo-query (Kimi AttnRes, arXiv 2603.15031, eqs. 2-4 and Fig. 2).
 
-    A zero query starts as a uniform average of the sources.
+    logits_i = query . RMSNorm(v_i); a zero query starts as a uniform average of the sources.
+    Keys come precomputed as unit_rms(v_i) so a block shared by many reads is normalized once,
+    and the weighted sum avoids stacking: stacked FP32 copies per read cost ~1.6 GiB at 196M.
     """
 
     def __init__(self, width: int):
@@ -106,11 +118,13 @@ class DepthAttention(nn.Module):
         self.query = nn.Parameter(torch.zeros(width))
         self.norm = RMSNorm(width)
 
-    def forward(self, sources: Sequence[torch.Tensor]) -> torch.Tensor:
-        # The embedding is FP32 and the block sums BF16 under autocast; mix in FP32.
-        values = torch.stack([source.float() for source in sources])
-        logits = torch.einsum("d,nbtd->nbt", self.query.to(values.dtype), self.norm(values))
-        return torch.einsum("nbt,nbtd->btd", logits.float().softmax(0).to(values.dtype), values)
+    def forward(self, sources: Sequence[torch.Tensor], keys: Sequence[torch.Tensor] | None = None) -> torch.Tensor:
+        if keys is None:
+            keys = [unit_rms(source, self.norm.eps) for source in sources]
+        query = self.query * self.norm.weight
+        weights = torch.stack([(key * query).sum(-1) for key in keys]).softmax(0)
+        # FP32 mix: the embedding is FP32 and the block sums BF16 under autocast.
+        return sum(weight.unsqueeze(-1) * source for weight, source in zip(weights, sources))
 
 
 LOOP_MODES = ("add", "message", "attnres")
@@ -226,19 +240,20 @@ class RondoLM(nn.Module):
         return self.final_norm(x)
 
     def _attnres_features(self, embedded: torch.Tensor, budget: int) -> torch.Tensor:
-        blocks = [embedded]
+        blocks, keys = [embedded], [unit_rms(embedded)]
 
         def run(stack, reads):
             partial = None
             for index, block in enumerate(stack):
-                partial = block.forward_attnres(blocks, partial, reads[2 * index:2 * index + 2])
+                partial = block.forward_attnres(blocks, keys, partial, reads[2 * index:2 * index + 2])
             blocks.append(partial)
+            keys.append(unit_rms(partial))
 
         run(self.prelude, self.prelude_reads)
         for loop_index in range(budget):
             run(self.core, self.core_reads[loop_index])
         run(self.coda, self.coda_reads)
-        return self.output_read(blocks)
+        return self.output_read(blocks, keys)
 
     def forward(self, token_ids: torch.Tensor, *, loops: int | None = None,
                 last_only: bool = False) -> torch.Tensor:

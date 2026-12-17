@@ -67,7 +67,7 @@ def main():
     parser.add_argument("--data", type=Path, required=True, help="contains web-prepared/ and wiki-prepared/")
     parser.add_argument("--output", type=Path, required=True, help="separate directory per variant and seed")
     parser.add_argument("--target-tokens", type=int, required=True)
-    parser.add_argument("--variant", choices=VARIANTS, default="balanced")
+    parser.add_argument("--variant", choices=VARIANTS, default="x3")
     parser.add_argument("--wiki-fraction", type=float, default=0.2)
     parser.add_argument("--mixed-fraction", type=float, help="final mixed fraction (default 0.25, or 1 with --depth-cycle)")
     parser.add_argument("--depth-cycle", type=int, nargs="+", help="custom recurring budgets, e.g. 2 2 3 2 3 3")

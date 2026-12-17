@@ -268,3 +268,10 @@ Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
 - **Decisión.** `attnres` cumple la regla de `docs/PROTOCOLO_BUCLES.md`: al menos 0,01 nats en web, las tres semillas a favor y wiki sin empeorar. No se adopta todavía `message`. Una compuerta iniciada en cero necesita mucho más entrenamiento, o una inicialización o tasa de aprendizaje propias.
 - **No medido.** Escala de 196M, presupuestos de más tokens, combinar `attnres` con profundidad mixta, efecto en SFT y DPO, y tiempo real de entrenamiento con condiciones de GPU controladas. Gasto en nube: USD 0.
 - **Próximo paso (propuesta).** Repetir `attnres` contra `add` con 5 a 10M tokens o con el modelo de 196M antes de usarlo en una corrida grande.
+- **Adopción (mismo día).** `loop_mode: "attnres"` pasa a ser el modo de `configs/rondo-es-{pilot,196m,500m}.json`, con `loop_balance: false`. La variante por defecto de `train_spanish` y `rondo_es.sh` cambia a `x3`, porque `balanced` no está definido para `attnres`. `configs/rondo-fla-200m.json` queda intacto, porque corresponde al checkpoint ya entrenado.
+- **Optimización de memoria.** La primera versión apilaba en FP32 todos los bloques en cada una de las 33 lecturas. Ahora las claves `unit_rms` se calculan una vez por bloque y la suma ponderada no apila. Al volver a puntuar los 9 checkpoints del piloto, las diferencias contra `add` coinciden hasta unos 1e-4 nats.
+- **Medido, tamaño del Rondo propuesto (196M, `attnres`, sin n-gramas).**
+  - 195.940.544 parámetros únicos: 50.331.648 de embedding atado y 145.608.896 de backbone. `attnres` añade 67.584 (66 × ancho).
+  - Desenrollando las 3 pasadas equivale a 341.480.832 parámetros de cómputo.
+  - El estado de AdamW se estima en 1,46 GiB.
+  - RTX 3050 Laptop (4 GiB), batch 2 × 511, bf16, forward + backward (`scripts/measure_loop_modes.py`): `add` usa 3,03 GiB de pico y alcanza 3.902 tok/s. `attnres` usa 3,36 GiB y 2.943 tok/s, un 25 % más lento. La versión sin optimizar usaba 4,61 GiB y 273 tok/s.

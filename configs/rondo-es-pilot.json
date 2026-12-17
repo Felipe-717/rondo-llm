@@ -4,7 +4,8 @@
   "n_heads": 4,
   "ffn_hidden": 896,
   "loops": 3,
-  "loop_balance": true,
+  "loop_mode": "attnres",
+  "loop_balance": false,
   "ngram_memory": false,
   "context_length": 512
 }

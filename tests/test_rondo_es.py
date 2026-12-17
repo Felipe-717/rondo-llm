@@ -120,12 +120,14 @@ def test_optional_memory_removed_from_state(size, monkeypatch):
     monkeypatch.setitem(sys.modules, "rondo.fla_gdn", types.SimpleNamespace(FLAGDN=lambda *_: nn.Identity()))
     with torch.device("meta"):
         model = build_production_model(config)
-        plain = build_production_model(variant_config(config, "mixed"))
+        plain = build_production_model({**variant_config(config, "mixed"), "loop_mode": "add"})
     assert config["width"] // config["n_heads"] == 64
     assert model.memory is None and not any(k.startswith("memory.") for k in model.state_dict())
     assert model.lm_head.weight is model.token_embedding.weight
     assert model.core[0].ffn.down.in_features == config["ffn_hidden"]
-    assert sum(p.numel() for p in model.parameters()) - sum(p.numel() for p in plain.parameters()) == 6 * config["width"]
+    # Block AttnRes: 33 depth reads (prelude 4, core 3 x 8, coda 4, output 1), each a query and a norm weight.
+    assert config["loop_mode"] == "attnres"
+    assert sum(p.numel() for p in model.parameters()) - sum(p.numel() for p in plain.parameters()) == 66 * config["width"]
     assert variant_config(config, "x1")["loops"] == 1
     for key, value in [("loop_balance", 1), ("ngram_memory", 0), ("ffn_hidden", False)]:
         with pytest.raises(ValueError):
