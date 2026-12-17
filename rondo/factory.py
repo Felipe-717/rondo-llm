@@ -26,4 +26,5 @@ def build_production_model(config):
                                    config["memory_dim"]) if use_memory else None),
         ffn_hidden=config.get("ffn_hidden"),
         loop_balance=config.get("loop_balance", False),
+        loop_mode=config.get("loop_mode", "add"),
     )

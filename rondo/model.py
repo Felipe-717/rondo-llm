@@ -86,6 +86,35 @@ class SequenceBlock(nn.Module):
         x = x + update
         return x + self.ffn(self.ffn_norm(x))
 
+    def forward_attnres(self, blocks: list[torch.Tensor], partial: torch.Tensor | None,
+                        reads: Sequence["DepthAttention"]) -> torch.Tensor:
+        """One block step under Block AttnRes; returns the updated intra-block partial sum."""
+        h = reads[0](blocks if partial is None else [*blocks, partial])
+        update = self.mixer(self.mixer_norm(h))
+        partial = update if partial is None else partial + update
+        return partial + self.ffn(self.ffn_norm(reads[1]([*blocks, partial])))
+
+
+class DepthAttention(nn.Module):
+    """Softmax over depth with one learned pseudo-query (Kimi AttnRes, arXiv 2603.15031, eqs. 2-4 and Fig. 2).
+
+    A zero query starts as a uniform average of the sources.
+    """
+
+    def __init__(self, width: int):
+        super().__init__()
+        self.query = nn.Parameter(torch.zeros(width))
+        self.norm = RMSNorm(width)
+
+    def forward(self, sources: Sequence[torch.Tensor]) -> torch.Tensor:
+        # The embedding is FP32 and the block sums BF16 under autocast; mix in FP32.
+        values = torch.stack([source.float() for source in sources])
+        logits = torch.einsum("d,nbtd->nbt", self.query.to(values.dtype), self.norm(values))
+        return torch.einsum("nbt,nbtd->btd", logits.float().softmax(0).to(values.dtype), values)
+
+
+LOOP_MODES = ("add", "message", "attnres")
+
 
 class RondoLM(nn.Module):
     """Prelude/core/coda LM; supply six GDN modules in logical-depth order.
@@ -105,8 +134,19 @@ class RondoLM(nn.Module):
         loops: int = 3,
         ffn_hidden: int | None = None,
         loop_balance: bool = False,
+        loop_mode: str = "add",
     ):
+        """loop_mode: "add" re-adds the prelude to the running state (original Rondo).
+        "message" restarts every pass from the prelude plus a gated message, the previous
+        pass's core update (Inkling 2 Mini); the zero-initialized gate makes every pass start
+        like a non-looping model. "attnres" replaces residuals with Block AttnRes: blocks are
+        the embedding, the prelude, each core pass and the coda.
+        """
         super().__init__()
+        if loop_mode not in LOOP_MODES:
+            raise ValueError(f"loop_mode must be one of {LOOP_MODES}")
+        if loop_mode == "attnres" and loop_balance:
+            raise ValueError("loop_balance is not defined for attnres")
         gdn_modules = tuple(gdn_modules)
         if vocab_size < 1 or width < 1 or n_heads < 1 or loops < 1:
             raise ValueError("vocab_size, width, n_heads, and loops must be positive")
@@ -133,6 +173,19 @@ class RondoLM(nn.Module):
         self.loop_balance = nn.ParameterList(
             nn.Parameter(torch.zeros(width)) for _ in range(loops * (loops + 1) // 2)
         ) if loop_balance else None
+        self.loop_mode = loop_mode
+        # One per-channel gate per pass after the first.
+        self.loop_message = nn.ParameterList(
+            nn.Parameter(torch.zeros(width)) for _ in range(loops - 1)
+        ) if loop_mode == "message" else None
+        if loop_mode == "attnres":
+            def reads(blocks):  # two reads (mixer, FFN) per SequenceBlock
+                return nn.ModuleList(DepthAttention(width) for _ in range(2 * blocks))
+            self.prelude_reads = reads(len(self.prelude))
+            # Separate queries per pass: the shared core may need a different mix on each pass.
+            self.core_reads = nn.ModuleList(reads(len(self.core)) for _ in range(loops))
+            self.coda_reads = reads(len(self.coda))
+            self.output_read = DepthAttention(width)
         self.final_norm = RMSNorm(width)
         self.lm_head = nn.Linear(width, vocab_size, bias=False)
         self.lm_head.weight = self.token_embedding.weight
@@ -146,12 +199,17 @@ class RondoLM(nn.Module):
         x = self.token_embedding(token_ids)
         if self.memory is not None:
             x = self.memory(x, token_ids)
+        if self.loop_mode == "attnres":
+            return self.final_norm(self._attnres_features(x, budget))
         for block in self.prelude:
             x = block(x)
         prelude = x
         for loop_index in range(budget):
-            if loop_index:
+            if loop_index and self.loop_message is not None:
+                x = prelude + self.loop_message[loop_index - 1] * (x - pass_input)
+            elif loop_index:
                 x = x + prelude
+            pass_input = x
             if self.loop_balance is None:
                 for block in self.core:
                     x = block(x)
@@ -166,6 +224,21 @@ class RondoLM(nn.Module):
         for block in self.coda:
             x = block(x)
         return self.final_norm(x)
+
+    def _attnres_features(self, embedded: torch.Tensor, budget: int) -> torch.Tensor:
+        blocks = [embedded]
+
+        def run(stack, reads):
+            partial = None
+            for index, block in enumerate(stack):
+                partial = block.forward_attnres(blocks, partial, reads[2 * index:2 * index + 2])
+            blocks.append(partial)
+
+        run(self.prelude, self.prelude_reads)
+        for loop_index in range(budget):
+            run(self.core, self.core_reads[loop_index])
+        run(self.coda, self.coda_reads)
+        return self.output_read(blocks)
 
     def forward(self, token_ids: torch.Tensor, *, loops: int | None = None,
                 last_only: bool = False) -> torch.Tensor:
