@@ -243,3 +243,28 @@ Sesión iniciada el 13 de diciembre en Bogotá.
 - **Piloto de 21,8 M.** Se completaron 15 corridas en la RTX 3050, con cinco variantes, tres semillas y 180.437 tokens por corrida. El modelo de tres pasadas fijas obtuvo la menor NLL media tanto en web (5,94368) como en Wikipedia (6,06891). El balance de ramas no mostró una mejora consistente.
 - **Selección final de muestras.** Tras retirar 49 documentos, quedaron 680 fragmentos web para entrenamiento y 155 para validación, y 244 de Wikipedia para entrenamiento y 50 para validación. No se detectaron coincidencias literales de 13 palabras con las pruebas o la validación de entrenamiento. Este control no descarta toda contaminación. Ante una discrepancia de pretokenización en Windows, se repitió el filtrado de chat en Linux. En `data/rondo-es-chat/` quedaron 512 ejemplos de ALIA SFT (460 de entrenamiento y 52 de validación) y 256 pares de ALIA DPO (230 y 26), sin preguntas compartidas entre particiones.
 - **Cierre.** A petición del usuario se detuvo la evaluación tras seleccionar y comprobar las muestras. No se entrenó una segunda serie, ni se ejecutaron nuevos entrenamientos SFT, DPO o de los modelos de 196 M y 500 M. Gasto en nube de esta sesión de USD 0. Si se retoma el proyecto, el siguiente paso sería comparar las variantes con las muestras filtradas.
+
+## 2026-12-16 (America/Bogota) — Modos de loop de Inkling 2 Mini y Kimi AttnRes
+
+Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
+
+- **Revisión.** Se integraron en el commit 13cc887 los cambios sin commit de Astra: variante en español, memoria opcional, profundidad variable y balance de ramas. La suite pasó con 248 pruebas, tras regenerar el notebook.
+- **Fuentes.** El [anuncio de Inkling 2 Mini](https://thinkingmachines.ai/news/inkling-2-mini/) y su [ficha](https://thinkingmachines.ai/model-card/inkling-2-mini/) describen dos ideas:
+  - *Attention residuals*: cada capa mezcla, con pesos que aprende, las salidas de los bloques anteriores.
+  - Un mensaje entre pasadas, regulado por una compuerta que empieza cerrada.
+
+  La especificación exacta se tomó del paper de Kimi, [Attention Residuals, arXiv 2603.15031](https://arxiv.org/abs/2603.15031), ecuaciones 2 a 6 y figura 2. Las fórmulas de la compuerta de Inkling no son oficiales: provienen de [un blog secundario](https://mlx.systems/blog/inkling-2-mini-notes).
+- **Implementación (commit 0e4b6a0).** Se añadió `loop_mode` a `RondoLM` y a la factory, con tres valores:
+  - `add`: el Rondo original.
+  - `message`: cada pasada parte del prelude y suma γ⊙(update del núcleo en la pasada anterior), con γ por canal iniciado en cero.
+  - `attnres`: Block AttnRes. Los bloques son el embedding, el prelude, cada pasada del núcleo y la coda. Hay un pseudo-query por subcapa y por pasada, iniciado en cero, y la mezcla se hace en FP32.
+
+  Con las compuertas cerradas, solo la última recibe gradiente hasta que se abre, igual que en Inkling.
+- **Medido.** Piloto de 21,8M parámetros en la RTX 3050, con 3 pasadas fijas, 1,2M tokens de `data/rondo-es-pilot` (80 % web, 20 % wiki), 348 pasos y semillas 0 a 2. Se compararon las NLL pareadas a 3 pasadas contra `add` en la validación completa (36,6k tokens web y 25,7k wiki). Los resultados están en `docs/results/loop-modes-pilot.json`.
+  - `attnres`, web: −0,018, −0,017 y −0,012 nats. El IC del 95 % excluye el 0 en las tres semillas.
+  - `attnres`, wiki: −0,026, −0,010 y −0,004. Los IC incluyen el 0.
+  - `attnres` evalúa a unos 22k tok/s, frente a unos 29k de `add`.
+  - `message`, web: −0,001, +0,008 y +0,007. Wiki: −0,010, +0,007 y +0,017. Las compuertas solo llegaron a |γ| ≈ 0,005, así que a esta escala funciona casi como una sola pasada.
+- **Decisión.** `attnres` cumple la regla de `docs/PROTOCOLO_BUCLES.md`: al menos 0,01 nats en web, las tres semillas a favor y wiki sin empeorar. No se adopta todavía `message`. Una compuerta iniciada en cero necesita mucho más entrenamiento, o una inicialización o tasa de aprendizaje propias.
+- **No medido.** Escala de 196M, presupuestos de más tokens, combinar `attnres` con profundidad mixta, efecto en SFT y DPO, y tiempo real de entrenamiento con condiciones de GPU controladas. Gasto en nube: USD 0.
+- **Próximo paso (propuesta).** Repetir `attnres` contra `add` con 5 a 10M tokens o con el modelo de 196M antes de usarlo en una corrida grande.
