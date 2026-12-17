@@ -1,0 +1,98 @@
+{
+  "method": "13_word_exact_nfc_casefold_v1",
+  "test_phrases": 93843,
+  "corpora": {
+    "web": {
+      "revision": "c0c06e94fd3a44ae9e802b2b0fc533817601eb5e",
+      "config": "spa_Latn",
+      "train": {
+        "documents": 959,
+        "tokens": 1129371,
+        "raw_sha256": "f4ddc8c5dce201c42a5974f909a03c4a1b3f77bfdba5f201d52b91d35628c812",
+        "targets": 1128412,
+        "test_hits": 0,
+        "validation_hits": 44
+      },
+      "validation": {
+        "documents": 24,
+        "tokens": 36609,
+        "raw_sha256": "e4d0aa9cecc9ec76a9e29c9666f68cd73b021235c4cea08db4ec1c3703e259f0",
+        "targets": 36585,
+        "test_hits": 0
+      }
+    },
+    "wiki": {
+      "revision": "b04c8d1ceb2f5cd4588862100d08de323dccfbaa",
+      "config": "20231101.es",
+      "train": {
+        "documents": 324,
+        "tokens": 2051277,
+        "raw_sha256": "fc91a73ab1d8af0d06068e5b56feef3c6a24e0e2f655a95e05e06dc55d4eae86",
+        "targets": 2050953,
+        "test_hits": 0,
+        "validation_hits": 36
+      },
+      "validation": {
+        "documents": 5,
+        "tokens": 25714,
+        "raw_sha256": "d137daabfc8b4940fc23838c386d0934eabd18965eb2e04fed7c0363c4b57223",
+        "targets": 25709,
+        "test_hits": 0
+      }
+    }
+  },
+  "chat": {
+    "sft": {
+      "revision": "0b5126c289d0ffe86a7e5b51609741ea9424ce37",
+      "raw_sha256": "c05b677cf8de16c916261d1d1a1f4d8ed5c1e249f943996fff5c7444bfc99523",
+      "train": {
+        "examples": 460,
+        "test_hits": 0,
+        "input_tokens": 140161,
+        "assistant_targets": 88758,
+        "max_tokens": 511,
+        "multi_turn": 37,
+        "unique_questions": 460,
+        "shared_with_prior_stage": 0
+      },
+      "validation": {
+        "examples": 52,
+        "test_hits": 0,
+        "input_tokens": 15214,
+        "assistant_targets": 10833,
+        "max_tokens": 505,
+        "multi_turn": 4,
+        "unique_questions": 52,
+        "shared_with_prior_stage": 0
+      }
+    },
+    "dpo": {
+      "revision": "f2ab59eef5abd6fa1a4933293e979a89393de248",
+      "raw_sha256": "427e90a00962f2c19d44387d4be48049921020fea2c83eebb2148a17d0e9a4f1",
+      "train": {
+        "examples": 230,
+        "test_hits": 0,
+        "input_tokens": 80350,
+        "assistant_targets": 49064,
+        "max_tokens": 511,
+        "multi_turn": 0,
+        "chosen_longer": 128,
+        "unique_questions": 230,
+        "shared_with_prior_stage": 3
+      },
+      "validation": {
+        "examples": 26,
+        "test_hits": 0,
+        "input_tokens": 10090,
+        "assistant_targets": 7010,
+        "max_tokens": 509,
+        "multi_turn": 0,
+        "chosen_longer": 14,
+        "unique_questions": 26,
+        "shared_with_prior_stage": 0
+      }
+    },
+    "questions_in_both_splits": 0
+  },
+  "chat_validation_fraction": 0.1
+}

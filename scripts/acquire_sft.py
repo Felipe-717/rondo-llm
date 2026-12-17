@@ -29,7 +29,12 @@ def normalize(row, format):
         _validate(rejected)
         if chosen[-1]['role'] != 'assistant' or rejected[-1]['role'] != 'assistant' or chosen[:-1] != rejected[:-1]:
             raise ValueError('preference conversations must share a prompt and end in assistant replies')
-        prompt, chosen, rejected = chosen[:-1], chosen[-1]['content'], rejected[-1]['content']
+        # ALIA stores the common prompt separately and only the two
+        # assistant replies in chosen/rejected. UltraFeedback includes it.
+        shared = chosen[:-1]
+        if shared:
+            prompt = shared
+        chosen, rejected = chosen[-1]['content'], rejected[-1]['content']
     _validate(prompt)
     if any(not isinstance(x, str) or not x.strip() for x in (chosen, rejected)):
         raise ValueError('preference answers must be non-empty strings')

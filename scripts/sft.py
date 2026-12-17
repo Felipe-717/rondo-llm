@@ -20,7 +20,9 @@ if __package__ in (None, ''):
 
 from rondo.chat import encode_conversation
 from rondo.data import TOKENIZER_REVISION, load_local_tokenizer
+from rondo.depth import mixed_depths, validate_cycle
 from rondo.inference import load_model_for_inference
+from rondo.model import RondoLM
 from rondo.optim import build_optimizer, build_wsd_scheduler
 from rondo.progress import emit, progress_line
 
@@ -49,12 +51,21 @@ def read_examples(path):
     return rows
 
 
+def prompt_key(row):
+    """Group SFT and preference variants by the first user turn, independent of the answer."""
+    messages = row.get('prompt') or row.get('messages') or []
+    for message in messages:
+        if isinstance(message, dict) and message.get('role') == 'user' and isinstance(message.get('content'), str):
+            return ' '.join(message['content'].split()).casefold()
+    return json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+
+
 def split_examples(rows, fraction):
     if not math.isfinite(fraction) or not 0 <= fraction < 1:
         raise ValueError('val-fraction must be in [0, 1)')
     train, val = [], []
     for row in rows:
-        key = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+        key = prompt_key(row)
         value = int.from_bytes(hashlib.sha256(key.encode('utf-8')).digest()[:8], 'big') / 2**64
         (val if value < fraction else train).append(row)
     if not train:
@@ -67,7 +78,7 @@ def response_logp(model, encoded, device):
     return scores[0], counts[0]
 
 
-def batch_response_logp(model, examples, device):
+def batch_response_logp(model, examples, device, *, loops=None):
     if not examples:
         raise ValueError('batch must not be empty')
     counts = [sum(label != -100 for label in labels[1:]) for _, labels in examples]
@@ -76,11 +87,22 @@ def batch_response_logp(model, examples, device):
     width = max(len(ids) - 1 for ids, _ in examples)
     inputs = torch.tensor([ids[:-1] + [0] * (width - len(ids) + 1) for ids, _ in examples],
                           dtype=torch.long, device=device)
+    context = torch.autocast('cuda', dtype=torch.bfloat16) if torch.device(device).type == 'cuda' else nullcontext()
+    if isinstance(model, RondoLM):
+        # Only assistant positions need a 49k-way output distribution. Exclude
+        # prompts, ignored chat headers and padding before the tied projection.
+        selected = [(i, j, label) for i, (_, labels) in enumerate(examples)
+                    for j, label in enumerate(labels[1:]) if label != -100]
+        rows, columns, labels = torch.tensor(selected, dtype=torch.long, device=device).T
+        with context:
+            hidden = model.forward_features(inputs, loops=loops)
+            logits = model.lm_head(hidden[rows, columns])
+        losses = F.cross_entropy(logits.float(), labels, reduction='none')
+        return -torch.stack([part.sum() for part in losses.split(counts)]), counts
     targets = torch.tensor([labels[1:] + [-100] * (width - len(labels) + 1) for _, labels in examples],
                            dtype=torch.long, device=device)
-    context = torch.autocast('cuda', dtype=torch.bfloat16) if torch.device(device).type == 'cuda' else nullcontext()
     with context:
-        logits = model(inputs).float()
+        logits = (model(inputs) if loops is None else model(inputs, loops=loops)).float()
     losses = F.cross_entropy(logits.transpose(1, 2), targets, ignore_index=-100, reduction='none')
     return -losses.sum(dim=1), counts
 
@@ -118,6 +140,10 @@ def train(args, *, mode='sft'):
         if not isinstance(checkpoint, dict) or checkpoint.get('format') != 'rondo-sft-1':
             raise ValueError('DPO requires a rondo-sft-1 checkpoint')
     config = json.loads(Path(args.config).read_text(encoding='utf-8'))
+    if args.depth_cycle:
+        validate_cycle(args.depth_cycle, config.get('loops', 1))
+    elif args.mix_depths and (config.get('loops', 1) < 2 or args.accum_steps < config['loops']):
+        raise ValueError('mix-depths requires at least two loops and accum-steps >= loops')
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     device = torch.device(args.device)
@@ -127,18 +153,25 @@ def train(args, *, mode='sft'):
         torch.set_float32_matmul_precision('high')
     model = load_model_for_inference(source, args.config, device)
     tokenizer = load_local_tokenizer()
+    # One token of lookahead lets the Spanish recipe detect an accidentally
+    # truncated answer even if tokenization changed between environments.
+    max_len = config['context_length'] + int(args.full_context_only)
     if mode == 'dpo':
         import copy
         from scripts.dpo import encode_pair, dpo_loss
         reference = copy.deepcopy(model).eval().requires_grad_(False)
-        encode = lambda row: encode_pair(tokenizer, row, config['context_length'])
+        encode = lambda row: encode_pair(tokenizer, row, max_len)
     else:
-        encode = lambda row: encode_conversation(tokenizer, row.get('messages'), config['context_length'])
+        encode = lambda row: encode_conversation(tokenizer, row.get('messages'), max_len)
     train_rows, val_rows = split_examples(read_examples(args.data), args.val_fraction)
     def prepare(rows):
         result = []
         for row in rows:
             item = encode(row)
+            if args.full_context_only:
+                sequences = [item] if mode == 'sft' else item
+                if not sequences or any(not part or len(part[0]) >= max_len for part in sequences):
+                    raise ValueError(f'{mode}: empty or over-context example. Refilter with the training tokenizer')
             if mode == 'sft' and item is not None and not any(x != -100 for x in item[1][1:]):
                 item = None
             if item is not None:
@@ -161,6 +194,9 @@ def train(args, *, mode='sft'):
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr_adamw)
         scheduler = None
     metadata = {'config': config, 'tokenizer_revision': TOKENIZER_REVISION,
+                'mix_depths': bool(args.mix_depths or args.depth_cycle), 'depth_cycle': args.depth_cycle,
+                'full_context_only': args.full_context_only,
+                'seed': args.seed, 'split': 'first_user_v1', 'val_fraction': args.val_fraction,
                 'data_sha256': sha256(args.data), 'pretrained_sha256': sha256(source), 'steps': 0}
     if mode == 'dpo':
         metadata['sft_sha256'] = metadata['pretrained_sha256']
@@ -172,14 +208,14 @@ def train(args, *, mode='sft'):
         duration = time.monotonic() - before
         saved_seconds += duration
         log_time += duration
-    def measure(items):
+    def measure(items, loops=None):
         if mode == 'sft':
-            scores, counts = batch_response_logp(model, items, device)
+            scores, counts = batch_response_logp(model, items, device, loops=loops)
             return -scores, counts, {}
         examples = [item[0] for item in items] + [item[1] for item in items]
-        policy, counts = batch_response_logp(model, examples, device)
+        policy, counts = batch_response_logp(model, examples, device, loops=loops)
         with torch.no_grad():
-            ref, _ = batch_response_logp(reference, examples, device)
+            ref, _ = batch_response_logp(reference, examples, device, loops=loops)
         size = len(items)
         loss, margin, accuracy = dpo_loss(policy[:size], policy[size:], ref[:size], ref[size:], args.beta)
         return loss, [counts[i] + counts[i + size] for i in range(size)], {'reward_margin': margin, 'reward_accuracy': accuracy}
@@ -209,11 +245,14 @@ def train(args, *, mode='sft'):
             if cuda_rng is not None:
                 torch.cuda.set_rng_state_all(cuda_rng)
             model.train(was_training)
-        loss = sum((values / torch.tensor(counts, device=device) if mode == 'sft' else values).sum().item()
-                   for values, counts, _ in results) / len(validation)
+        val_tokens = sum(sum(x[1]) for x in results)
+        denominator = val_tokens if mode == 'sft' else len(validation)
+        loss = sum(values.sum().item() for values, _, _ in results) / denominator
         record = {'type': 'val', 'step': step, 'val_loss': loss,
-                  'val_tokens': sum(sum(x[1]) for x in results), 'val_ppl': math.exp(min(loss, 700))}
-        if mode == 'dpo':
+                  'val_tokens': val_tokens, 'val_examples': len(validation)}
+        if mode == 'sft':
+            record['val_ppl'] = math.exp(min(loss, 700))
+        else:
             record.update({key: sum(x[2][key].sum().item() for x in results) / len(validation)
                            for key in ('reward_margin', 'reward_accuracy')})
         write(record)
@@ -242,8 +281,11 @@ def train(args, *, mode='sft'):
         group = ordered[(step-1)*samples_per_step:step*samples_per_step]
         group_tokens = sum(sum(label != -100 for label in item[1][1:]) for item in group) if mode == 'sft' else 0
         results = []
+        depths = (mixed_depths(step - 1, args.accum_steps, config['loops'], args.depth_cycle)
+                  if metadata['mix_depths'] else [None] * args.accum_steps)
         for i in range(0, len(group), args.micro_batch):
-            losses, counts, metrics = measure(group[i:i + args.micro_batch])
+            depth = depths[i // args.micro_batch]
+            losses, counts, metrics = measure(group[i:i + args.micro_batch], depth)
             loss = losses.sum() / (group_tokens if mode == 'sft' else samples_per_step)
             torch._assert_async(torch.isfinite(loss), 'non-finite loss')
             loss.backward()
@@ -279,6 +321,9 @@ def parser_for(mode):
     parser.add_argument('--pretrained' if mode == 'sft' else '--sft', required=True)
     parser.add_argument('--steps', type=int)
     parser.add_argument('--accum-steps', type=int, default=1)
+    parser.add_argument('--mix-depths', action='store_true', help='rotate depths within each optimizer update')
+    parser.add_argument('--depth-cycle', type=int, nargs='+', help='custom recurring microbatch depths')
+    parser.add_argument('--full-context-only', action='store_true', help='reject examples that would be truncated')
     parser.add_argument('--micro-batch', type=int, default=1)
     # Smaller rates reduce disruption to pretrained weights during SFT.
     parser.add_argument('--lr-muon', type=float, default=0.005)

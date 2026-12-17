@@ -16,18 +16,21 @@ from rondo.inference import load_model_for_inference
 
 
 @torch.no_grad()
-def sample_tokens(model, input_ids, context_length, max_new_tokens, temperature, top_k, stop_ids, device):
+def sample_tokens(model, input_ids, context_length, max_new_tokens, temperature, top_k, stop_ids, device, *, loops=None):
     if not input_ids or context_length < 1 or max_new_tokens < 0 or temperature < 0 or top_k < 1:
         raise ValueError("invalid sampling parameters")
     sequence = list(input_ids)
     generated = []
+    kwargs = {"last_only": True} if hasattr(model, "forward_features") else {}
+    if loops is not None:
+        kwargs["loops"] = loops
     for _ in range(max_new_tokens):
         inputs = torch.tensor([sequence[-context_length:]], dtype=torch.long, device=device)
         if torch.device(device).type == "cuda":
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                logits = model(inputs)[0, -1].float()
+                logits = model(inputs, **kwargs)[0, -1].float()
         else:
-            logits = model(inputs)[0, -1].float()
+            logits = model(inputs, **kwargs)[0, -1].float()
         if temperature == 0:
             token = int(logits.argmax().item())
         else:
@@ -53,6 +56,7 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output")
     parser.add_argument("--chat", action="store_true")
+    parser.add_argument("--loops", type=int, help="inference depth, from 1 to the configured number of loops")
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -70,8 +74,9 @@ def main():
             if args.chat:
                 stop.add(IM_END)
             tokens = sample_tokens(model, ids, config["context_length"], args.max_new_tokens,
-                                   args.temperature, args.top_k, stop, device)
+                                   args.temperature, args.top_k, stop, device, loops=args.loops)
             record = {"prompt": prompt, "completion": tokenizer.decode(tokens), "tokens": tokens,
+                      "loops": args.loops if args.loops is not None else config["loops"],
                       "seed": args.seed, "temperature": args.temperature, "top_k": args.top_k}
             print(json.dumps(record, ensure_ascii=False))
             if output:

@@ -22,6 +22,7 @@ if __package__ in (None, ""):
 
 from rondo.checkpoint import METADATA_VERSION, load_checkpoint, save_checkpoint
 from rondo.data import FORMAT_VERSION, TokenizedDataset
+from rondo.depth import mixed_depths, validate_cycle
 from rondo.factory import build_production_model
 from rondo.fla_gdn import FLA_VERSION
 from rondo.memory import HASH_VERSION
@@ -159,7 +160,7 @@ def compute_window_loss(model, window, device, autocast_dtype=torch.bfloat16):
     return loss
 
 
-def _batch_loss_sum(model, windows, device, autocast_dtype, pad_to=None):
+def _batch_loss_sum(model, windows, device, autocast_dtype, pad_to=None, loops=None):
     # pad_to fixes the sequence length so Triton kernels see one shape (measured ~1.4x tokens/s on an RTX 3050 vs per-batch lengths).
     if not windows or any(not w["input_ids"] or len(w["input_ids"]) != len(w["target_ids"]) for w in windows):
         raise ValueError("training windows must contain aligned non-empty input and target IDs")
@@ -168,11 +169,12 @@ def _batch_loss_sum(model, windows, device, autocast_dtype, pad_to=None):
         length = max(length, pad_to)
     inputs = torch.tensor([w["input_ids"] + [0] * (length - len(w["input_ids"])) for w in windows], dtype=torch.long, device=device)
     targets = torch.tensor([w["target_ids"] + [-100] * (length - len(w["target_ids"])) for w in windows], dtype=torch.long, device=device)
+    kwargs = {} if loops is None else {"loops": loops}
     if torch.device(device).type == "cuda":
         with torch.autocast(device_type="cuda", dtype=autocast_dtype):
-            logits = model(inputs)
+            logits = model(inputs, **kwargs)
     else:
-        logits = model(inputs)
+        logits = model(inputs, **kwargs)
     if logits.ndim != 3 or logits.shape[:2] != targets.shape:
         raise ValueError("model must return [batch, time, vocabulary] logits for each input token")
     return F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction="sum")
@@ -260,7 +262,7 @@ def _metadata(config, config_sha256, dataset, parameters, device, mixture=None, 
         "metadata_version": METADATA_VERSION,
         "architecture_config": architecture,
         "tokenizer_revision": f"{tokenizer['name']}@{tokenizer['revision']}",
-        "hash_version": HASH_VERSION,
+        "hash_version": HASH_VERSION if config.get("ngram_memory", True) else 0,
         "fla_revision": FLA_VERSION,
         "dependency_revisions": _runtime_revisions(),
         "dtype": "float16" if precision == "fp16" else ("bfloat16" if device.type == "cuda" else "float32"),
@@ -299,13 +301,17 @@ def train_prepared(
     precision="bf16",
     scaler_factory=None,
     accum_steps=1, log_file=None, log_every=10, eval_every=0, eval_windows=50,
-    micro_batch=1, no_tf32=False, compile_model=False,
+    micro_batch=1, no_tf32=False, compile_model=False, mixed_depth_steps=0, depth_cycle=None,
 ):
     """Train sequentially on a prepared train split, optionally mixed with a secondary split, and save resumably.
 
     With ``secondary_manifest_path`` the trainer draws windows from both splits at the
     token ratio ``secondary_fraction`` (default 0.05) via ``rondo.mix``; the mix stops
     when either source is exhausted.
+
+    If mixed_depth_steps is positive, train at depth one first, then rotate
+    depths 1..K (or depth_cycle) across microbatches for the final N optimizer
+    updates. The schedule depends only on the saved step and microbatch index.
 
     ``precision="fp16"`` runs CUDA autocast in float16 with a GradScaler. The scaler
     unscales before clipping; a step with non-finite gradients is skipped without
@@ -344,6 +350,18 @@ def train_prepared(
     weights = _mixture_weights(secondary_manifest_path, secondary_fraction)
     mixed = weights is not None
     config, config_sha256 = _read_config(config_path)
+    if type(mixed_depth_steps) is not int or not 0 <= mixed_depth_steps <= total_steps:
+        raise ValueError("mixed_depth_steps must be between zero and total_steps")
+    if depth_cycle is not None:
+        if not mixed_depth_steps:
+            raise ValueError("depth cycle requires a mixed phase")
+        validate_cycle(depth_cycle, config.get("loops", 1))
+        parameters["depth_cycle"] = list(depth_cycle)
+    if mixed_depth_steps:
+        if config.get("loops", 1) < 2 or (depth_cycle is None and accum_steps < config["loops"]):
+            raise ValueError("mixed depth needs at least two loops and accum_steps >= loops")
+        parameters["mixed_depth_steps"] = mixed_depth_steps
+    switch_step = total_steps - mixed_depth_steps
     manifest_path = Path(manifest_path).resolve()
     if manifest_path.name != "manifest.json":
         raise ValueError("--manifest must point to the prepared dataset's manifest.json")
@@ -490,12 +508,15 @@ def train_prepared(
     log_time = start_time
     log_tokens = trained_tokens
     logged = set()
+    previous_elapsed = 0.0
     if log_file is not None and Path(log_file).exists():
         with Path(log_file).open(encoding="utf-8") as existing:
             for line in existing:
                 if line.strip():
                     record = json.loads(line)
                     logged.add((record.get("type"), record.get("step")))
+                    if resume and record.get("type") == "train" and record.get("step") <= step:
+                        previous_elapsed = record.get("elapsed_s", 0.0)
 
     def write_log(record):
         if log_file is None or (record["type"], record["step"]) in logged:
@@ -515,6 +536,7 @@ def train_prepared(
         python_rng = random.getstate()
         total_loss = torch.zeros((), device=device)
         total_tokens = 0
+        eval_depth = 1 if mixed_depth_steps and step <= switch_step else None
         model.eval()
         try:
             with torch.no_grad():
@@ -525,10 +547,10 @@ def train_prepared(
                     batch.append(window)
                     total_tokens += len(window["target_ids"])
                     if len(batch) == micro_batch:
-                        total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype, pad_to)
+                        total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype, pad_to, eval_depth)
                         batch = []
                 if batch:
-                    total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype, pad_to)
+                    total_loss += _batch_loss_sum(forward_model, batch, device, autocast_dtype, pad_to, eval_depth)
         finally:
             torch.set_rng_state(cpu_rng)
             if cuda_rng:
@@ -539,10 +561,13 @@ def train_prepared(
         if not math.isfinite(mean):
             raise RuntimeError("non-finite evaluation loss")
         write_log({"type": "val", "step": step, "val_loss": mean,
+                   "loops": eval_depth or config.get("loops"),
                    "val_tokens": total_tokens, "val_ppl": math.exp(min(mean, 700))})
 
     def log_train(norm):
         nonlocal log_time, log_tokens
+        if ("train", step) in logged:
+            return
         loss_value = last_loss.item()
         if not math.isfinite(loss_value):
             raise RuntimeError("non-finite training loss")
@@ -553,8 +578,9 @@ def train_prepared(
                    "muon_lr": rates[0], "adamw_lr": rates[-1], "grad_norm": float(norm),
                    "trained_tokens": trained_tokens, "tokens_per_sec": (trained_tokens - log_tokens) / elapsed_window,
                    "micro_batch": micro_batch, "windows_per_step": micro_batch * accum_steps,
+                   "microbatch_loops": depths,
                    "valid_tokens_per_step": group_tokens,
-                   "elapsed_s": now - start_time - saved_seconds,
+                   "elapsed_s": previous_elapsed + now - start_time - saved_seconds,
                    "skipped_steps": checkpoint_scheduler.skipped_steps if scaler is not None else 0,
                    "peak_mem_gb": torch.cuda.max_memory_allocated(device) / 1e9 if device.type == "cuda" else 0.0})
         emit(progress_line("train", step, total_steps, now - start_time - saved_seconds,
@@ -584,10 +610,13 @@ def train_prepared(
         optimizer.zero_grad(set_to_none=True)
         group_tokens = sum(len(window["target_ids"]) for window, _ in pending)
         loss_sum = torch.zeros((), device=device)
+        depths = (mixed_depths(step - switch_step, accum_steps, config["loops"], depth_cycle)
+                  if mixed_depth_steps else [config.get("loops")] * accum_steps)
         for start in range(0, len(pending), micro_batch):
             windows = [window for window, _ in pending[start:start + micro_batch]]
+            depth = depths[start // micro_batch] if mixed_depth_steps else None
             try:
-                loss = _batch_loss_sum(forward_model, windows, device, autocast_dtype, pad_to)
+                loss = _batch_loss_sum(forward_model, windows, device, autocast_dtype, pad_to, depth)
             except Exception as exc:
                 if compile_model:
                     raise RuntimeError(f"compiled model forward failed: {exc}") from exc
@@ -710,6 +739,9 @@ def main(argv=None):
              "skips non-finite steps, for GPUs without BF16 such as the Colab T4",
     )
     parser.add_argument("--accum-steps", type=int, default=1)
+    parser.add_argument("--mixed-depth-steps", type=int, default=0,
+                        help="final updates mixing 1..K loops within each step, after a depth-one phase (0 = fixed K)")
+    parser.add_argument("--depth-cycle", type=int, nargs="+", help="custom microbatch depths during the mixed phase")
     parser.add_argument("--micro-batch", type=int, default=1)
     parser.add_argument("--no-tf32", action="store_true", help="disable enabling high float32 matmul precision")
     parser.add_argument("--compile", action="store_true", help="compile forward/backward; FLA Triton graph breaks and speed are unmeasured")
@@ -745,6 +777,7 @@ def main(argv=None):
             accum_steps=args.accum_steps, log_file=args.log_file, log_every=args.log_every,
             eval_every=args.eval_every, eval_windows=args.eval_windows,
             micro_batch=args.micro_batch, no_tf32=args.no_tf32, compile_model=args.compile,
+            mixed_depth_steps=args.mixed_depth_steps, depth_cycle=args.depth_cycle,
         )
     except (FileExistsError, FileNotFoundError, ImportError, OSError, RuntimeError, ValueError) as exc:
         parser.error(str(exc))

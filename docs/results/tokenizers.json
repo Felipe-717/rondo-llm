@@ -1,0 +1,50 @@
+{
+  "es": {
+    "sentences": 1000,
+    "bytes": 125102,
+    "smol": {
+      "tokenizer_size": 49152,
+      "tokens": 42421,
+      "roundtrip_errors": 0
+    },
+    "qwen4-compat": {
+      "tokenizer_size": 248077,
+      "tokens": 28680,
+      "roundtrip_errors": 0
+    },
+    "gemma4": {
+      "tokenizer_size": 262144,
+      "tokens": 27755,
+      "roundtrip_errors": 0
+    },
+    "deepesp": {
+      "tokenizer_size": 50257,
+      "tokens": 24912,
+      "roundtrip_errors": 0
+    }
+  },
+  "en": {
+    "sentences": 1000,
+    "bytes": 110421,
+    "smol": {
+      "tokenizer_size": 49152,
+      "tokens": 23999,
+      "roundtrip_errors": 0
+    },
+    "qwen4-compat": {
+      "tokenizer_size": 248077,
+      "tokens": 23639,
+      "roundtrip_errors": 0
+    },
+    "gemma4": {
+      "tokenizer_size": 262144,
+      "tokens": 23389,
+      "roundtrip_errors": 0
+    },
+    "deepesp": {
+      "tokenizer_size": 50257,
+      "tokens": 33626,
+      "roundtrip_errors": 0
+    }
+  }
+}

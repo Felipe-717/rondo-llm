@@ -1,0 +1,209 @@
+{
+  "checkpoint": "pretrain.pt",
+  "config": {
+    "vocab_size": 49152,
+    "width": 1056,
+    "n_heads": 16,
+    "loops": 3,
+    "context_length": 512,
+    "bigram_buckets": 37888,
+    "trigram_buckets": 37888,
+    "memory_dim": 128
+  },
+  "results": {
+    "data/revision-es/es.conllu": [
+      {
+        "loops": 3,
+        "memory": true,
+        "loss": 6.26082492770008,
+        "ppl": 523.6507359806036,
+        "tokens": 42421,
+        "documents": 1000,
+        "windows": 1000,
+        "tokens_per_sec": 2708.136658008856,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ],
+        "bits_per_byte": 3.0628289816742607
+      },
+      {
+        "loops": 1,
+        "memory": true,
+        "loss": 6.764190109640325,
+        "ppl": 866.2643444705097,
+        "tokens": 42421,
+        "documents": 1000,
+        "windows": 1000,
+        "tokens_per_sec": 4243.5563330650075,
+        "delta_nll": 0.5033651819402456,
+        "delta_ci95": [
+          0.4918354711334938,
+          0.5148237880612142
+        ],
+        "bits_per_byte": 3.309077916186262
+      },
+      {
+        "loops": 2,
+        "memory": true,
+        "loss": 6.3959261999280645,
+        "ppl": 599.3982288028907,
+        "tokens": 42421,
+        "documents": 1000,
+        "windows": 1000,
+        "tokens_per_sec": 3206.5415097236423,
+        "delta_nll": 0.13510127222798496,
+        "delta_ci95": [
+          0.12980847810971852,
+          0.14056781238412958
+        ],
+        "bits_per_byte": 3.128921245364653
+      },
+      {
+        "loops": 3,
+        "memory": false,
+        "loss": 6.265487375225902,
+        "ppl": 526.0979305840069,
+        "tokens": 42421,
+        "documents": 1000,
+        "windows": 1000,
+        "tokens_per_sec": 2648.9583953880406,
+        "delta_nll": 0.004662447525822586,
+        "delta_ci95": [
+          0.0029410850444398988,
+          0.0063272967062135
+        ],
+        "bits_per_byte": 3.065109875897072
+      }
+    ],
+    "data/revision-es/en.conllu": [
+      {
+        "loops": 3,
+        "memory": true,
+        "loss": 4.479496789885599,
+        "ppl": 88.190283265457,
+        "tokens": 23999,
+        "documents": 1000,
+        "windows": 1000,
+        "tokens_per_sec": 1464.2965977582376,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ],
+        "bits_per_byte": 1.4045759842683836
+      },
+      {
+        "loops": 1,
+        "memory": true,
+        "loss": 5.490243751598679,
+        "ppl": 242.31626463683878,
+        "tokens": 23999,
+        "documents": 1000,
+        "windows": 1000,
+        "tokens_per_sec": 2347.3602932613126,
+        "delta_nll": 1.0107469617130806,
+        "delta_ci95": [
+          0.9928695508858583,
+          1.0289373240918696
+        ],
+        "bits_per_byte": 1.721502410424096
+      },
+      {
+        "loops": 2,
+        "memory": true,
+        "loss": 4.621918899028757,
+        "ppl": 101.68897590811928,
+        "tokens": 23999,
+        "documents": 1000,
+        "windows": 1000,
+        "tokens_per_sec": 1746.0768094077998,
+        "delta_nll": 0.14242210914315848,
+        "delta_ci95": [
+          0.1357161422022302,
+          0.14933069352434838
+        ],
+        "bits_per_byte": 1.4492333829706248
+      },
+      {
+        "loops": 3,
+        "memory": false,
+        "loss": 4.487973668713476,
+        "ppl": 88.94103914820502,
+        "tokens": 23999,
+        "documents": 1000,
+        "windows": 1000,
+        "tokens_per_sec": 1431.9564647274854,
+        "delta_nll": 0.008476878827877593,
+        "delta_ci95": [
+          0.006189413748163685,
+          0.010807663848813804
+        ],
+        "bits_per_byte": 1.4072339659528608
+      }
+    ],
+    "data/fineweb-edu-50mb-prepared/manifest.json": [
+      {
+        "loops": 3,
+        "memory": true,
+        "loss": 3.823860336196018,
+        "ppl": 45.78059613600706,
+        "tokens": 236902,
+        "documents": 207,
+        "windows": 573,
+        "tokens_per_sec": 8055.4534871624855,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "loops": 1,
+        "memory": true,
+        "loss": 4.64489095151913,
+        "ppl": 104.0520184521782,
+        "tokens": 236902,
+        "documents": 207,
+        "windows": 573,
+        "tokens_per_sec": 13761.181949082402,
+        "delta_nll": 0.8210306153231123,
+        "delta_ci95": [
+          0.8072670848609617,
+          0.8366208935850449
+        ]
+      },
+      {
+        "loops": 2,
+        "memory": true,
+        "loss": 3.9666496215134863,
+        "ppl": 52.80730965223592,
+        "tokens": 236902,
+        "documents": 207,
+        "windows": 573,
+        "tokens_per_sec": 9293.977843569292,
+        "delta_nll": 0.14278928531746854,
+        "delta_ci95": [
+          0.13843082777019752,
+          0.14709873220176084
+        ]
+      },
+      {
+        "loops": 3,
+        "memory": false,
+        "loss": 3.8300847360568917,
+        "ppl": 46.06644155744864,
+        "tokens": 236902,
+        "documents": 207,
+        "windows": 573,
+        "tokens_per_sec": 7403.555217729633,
+        "delta_nll": 0.006224399860873944,
+        "delta_ci95": [
+          0.004924800610665162,
+          0.0074771630607130025
+        ]
+      }
+    ]
+  }
+}

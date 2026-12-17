@@ -42,5 +42,6 @@ def encode_prompt(tokenizer, messages):
     _validate(messages)
     ids = []
     for message in messages:
-        ids.extend([IM_START] + _encode(tokenizer, message["role"] + "\n" + message["content"]) + [IM_END] + _encode(tokenizer, "\n"))
+        ids.extend([IM_START] + _encode(tokenizer, message["role"] + "\n")
+                   + _encode(tokenizer, message["content"]) + [IM_END] + _encode(tokenizer, "\n"))
     return ids + [IM_START] + _encode(tokenizer, "assistant\n")

@@ -1,0 +1,10 @@
+{
+  "vocab_size": 49152,
+  "width": 1024,
+  "n_heads": 16,
+  "ffn_hidden": 3520,
+  "loops": 3,
+  "loop_balance": true,
+  "ngram_memory": false,
+  "context_length": 512
+}

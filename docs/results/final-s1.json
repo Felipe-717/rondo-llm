@@ -1,0 +1,298 @@
+{
+  "control": {
+    "steps": 135,
+    "tokens": 180437,
+    "by_source": {
+      "primary": 144549,
+      "secondary": 35888
+    },
+    "target_met": true,
+    "padding_fraction": 0.1298369984567901,
+    "manifests": [
+      "92db10cc905f3af21f772716227beaf56713fc5e36790bdf0271bcebf982808a",
+      "b1542a085b8361c05bfae8be4a78470eb92dfec5cf76fb87e5f5e60ee63a430e"
+    ],
+    "variant": "mixed",
+    "config": {
+      "vocab_size": 49152,
+      "width": 256,
+      "n_heads": 4,
+      "ffn_hidden": 896,
+      "loops": 3,
+      "loop_balance": false,
+      "ngram_memory": false,
+      "context_length": 512
+    },
+    "target_tokens": 180000,
+    "seed": 1,
+    "micro_batch": 1,
+    "accum_steps": 3,
+    "wiki_fraction": 0.2,
+    "mixed_depth_steps": 34,
+    "eval_windows": 8
+  },
+  "results": {
+    "mixed": [
+      {
+        "source": "web",
+        "loops": 1,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.951821776584668,
+        "ppl": 384.4530891090963,
+        "tokens_per_sec": 45424.52821434954,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "source": "web",
+        "loops": 2,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.950179901060485,
+        "ppl": 383.8223829041177,
+        "tokens_per_sec": 37347.56464751258,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "source": "web",
+        "loops": 3,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.957993774497478,
+        "ppl": 386.833270454004,
+        "tokens_per_sec": 32300.858529454894,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 1,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.076541590075764,
+        "ppl": 435.52037916939196,
+        "tokens_per_sec": 50352.74463463408,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 2,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.0756366060098115,
+        "ppl": 435.1264184568175,
+        "tokens_per_sec": 46575.2213354211,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 3,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.08341805307723,
+        "ppl": 438.52553953841925,
+        "tokens_per_sec": 35755.96424462403,
+        "delta_nll": 0.0,
+        "delta_ci95": [
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "balanced": [
+      {
+        "source": "web",
+        "loops": 1,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.965528534298405,
+        "ppl": 389.75897462733826,
+        "tokens_per_sec": 24375.957318487952,
+        "delta_nll": 0.013706757713735992,
+        "delta_ci95": [
+          0.007122149005383743,
+          0.018431958553749617
+        ]
+      },
+      {
+        "source": "web",
+        "loops": 2,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.963836108952317,
+        "ppl": 389.0998945390543,
+        "tokens_per_sec": 33908.85257816259,
+        "delta_nll": 0.013656207891831522,
+        "delta_ci95": [
+          0.007571182031865606,
+          0.018615791476490638
+        ]
+      },
+      {
+        "source": "web",
+        "loops": 3,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.971671798891654,
+        "ppl": 392.16073691319605,
+        "tokens_per_sec": 28589.256392704716,
+        "delta_nll": 0.013678024394176234,
+        "delta_ci95": [
+          0.007835350370316402,
+          0.01896218914176744
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 1,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.098035622822686,
+        "ppl": 444.9827969246504,
+        "tokens_per_sec": 48355.20853936937,
+        "delta_nll": 0.021494032746922284,
+        "delta_ci95": [
+          0.013107681416806644,
+          0.02456693073738323
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 2,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.09680170320872,
+        "ppl": 444.4340625403306,
+        "tokens_per_sec": 40043.356715538845,
+        "delta_nll": 0.021165097198907728,
+        "delta_ci95": [
+          0.012365037711375865,
+          0.02491523733508324
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 3,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.103925177094779,
+        "ppl": 447.61127995620774,
+        "tokens_per_sec": 35945.181675884516,
+        "delta_nll": 0.02050712401754979,
+        "delta_ci95": [
+          0.011754950573422542,
+          0.024560192952003953
+        ]
+      }
+    ],
+    "x1": [
+      {
+        "source": "web",
+        "loops": 1,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.954890281319602,
+        "ppl": 385.63459703766176,
+        "tokens_per_sec": 41657.07077701357,
+        "delta_nll": 0.003068504734933417,
+        "delta_ci95": [
+          -0.0026705044511412747,
+          0.008720728348754913
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 1,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.075961676559795,
+        "ppl": 435.267888233561,
+        "tokens_per_sec": 51558.555867617135,
+        "delta_nll": -0.0005799135159683865,
+        "delta_ci95": [
+          -0.020715460426612747,
+          0.005801972157446337
+        ]
+      }
+    ],
+    "x2": [
+      {
+        "source": "web",
+        "loops": 2,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.959486052578422,
+        "ppl": 387.4109641971323,
+        "tokens_per_sec": 33528.95576716155,
+        "delta_nll": 0.009306151517936078,
+        "delta_ci95": [
+          0.0053393084488726926,
+          0.01268320380422251
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 2,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.08362052389545,
+        "ppl": 438.61433715237973,
+        "tokens_per_sec": 43154.148754632464,
+        "delta_nll": 0.007983917885638297,
+        "delta_ci95": [
+          0.0024879585949637495,
+          0.013300091601855296
+        ]
+      }
+    ],
+    "x3": [
+      {
+        "source": "web",
+        "loops": 3,
+        "tokens": 36585,
+        "documents": 24,
+        "loss": 5.94485458784845,
+        "ppl": 381.78384125133675,
+        "tokens_per_sec": 17042.228054462,
+        "delta_nll": -0.013139186649027948,
+        "delta_ci95": [
+          -0.02054917115001878,
+          -0.005816452224447488
+        ]
+      },
+      {
+        "source": "wiki",
+        "loops": 3,
+        "tokens": 25709,
+        "documents": 5,
+        "loss": 6.072251703410041,
+        "ppl": 433.65604784631057,
+        "tokens_per_sec": 27151.40566817913,
+        "delta_nll": -0.011166349667188533,
+        "delta_ci95": [
+          -0.025493043508871913,
+          -0.006309253597495622
+        ]
+      }
+    ]
+  }
+}

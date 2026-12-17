@@ -1,0 +1,140 @@
+"""Verify pinned raw data and prepare it, optionally sampling a separate small pilot."""
+
+import argparse
+import hashlib
+from itertools import islice
+import json
+from pathlib import Path
+
+from rondo.data import prepare_jsonl, validate_dataset
+from scripts import acquire_data
+from scripts.acquire_spanish import SOURCES, training_tokenizer
+
+
+def verify_source(raw, stage):
+    chat = stage in ("sft", "dpo")
+    path = raw.with_name(raw.name + ".manifest.json") if chat else raw / "acquisition_manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    repo, rev, config, license_text, _ = SOURCES[stage]
+    if (manifest["repo"], manifest["revision"], manifest["config"], manifest["license"]) != (
+            repo, rev, config, license_text):
+        raise ValueError(f"unexpected source in {path}")
+    if chat:
+        count = manifest["counts"]["written"]
+        expected = "sft" if stage == "sft" else "preference"
+        if (manifest["format"] != expected or not count
+                or acquire_data._file_info(raw, count)["sha256"] != manifest["sha256"]):
+            raise ValueError(f"corrupt or empty {raw}")
+    return manifest
+
+
+def verify_documents(root):
+    seen, manifests = set(), {}
+    for stage in ("web", "wiki"):
+        raw = root / stage
+        manifest = manifests[stage] = verify_source(raw, stage)
+        for split in ("train", "validation"):
+            file = raw / (split + ".jsonl")
+            info = manifest["files"][file.name]
+            if not info["documents"] or acquire_data._file_info(file, info["documents"]) != info:
+                raise ValueError(f"empty or corrupt source {file}")
+            with file.open(encoding="utf-8") as handle:
+                count = 0
+                for count, row in enumerate(handle, 1):
+                    digest = bytes.fromhex(acquire_data.text_hash(json.loads(row)["text"]))
+                    if digest in seen:
+                        raise ValueError(f"duplicate across splits or sources in {file}")
+                    seen.add(digest)
+            if count != info["documents"]:
+                raise ValueError(f"incorrect document count for {file}")
+    return manifests
+
+
+def sample_document(text, tokenizer, seed, limit=513):
+    """Choose one contiguous excerpt by document hash, without decoding partial bytes."""
+    offsets = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)["offset_mapping"]
+    if len(offsets) <= limit:
+        return text
+    start = seed % (len(offsets) - limit + 1)
+    excerpt = text[offsets[start][0]:offsets[start + limit - 1][1]]
+    # Splitting a BPE merge or multi-byte character can change edge token counts.
+    while len(tokenizer.encode(excerpt, add_special_tokens=False)) > limit:
+        excerpt = excerpt[:-1]
+    return excerpt
+
+
+def diverse_rows(path, skip, tokenizer, buffer_size=2048):
+    """Hash-shuffle bounded groups after skipping the previously consumed prefix."""
+    with path.open(encoding="utf-8") as handle:
+        stream = islice(handle, skip, None)
+        while batch := list(islice(stream, buffer_size)):
+            for line in sorted(batch, key=lambda s: hashlib.sha256(s.encode()).digest()):
+                item = json.loads(line)
+                seed = int(acquire_data.text_hash(item["text"]), 16)
+                item["text"] = sample_document(item["text"], tokenizer, seed)
+                yield item
+
+
+def sample_pilot(root, output, skip_docs, manifests):
+    if any(n < 0 for n in skip_docs):
+        raise ValueError("cannot skip a negative number of documents")
+    tokenizer = training_tokenizer()
+    output.mkdir(parents=True, exist_ok=False)
+    for (stage, manifest), skip in zip(manifests.items(), skip_docs, strict=True):
+        repo, revision, config, license_text, _ = SOURCES[stage]
+        rows = diverse_rows(root / stage / "train.jsonl", skip, tokenizer)
+        original = manifest["files"]["train.jsonl"]
+        arguments = {"source_sha256": original["sha256"], "skip_docs": skip, "max_tokens": 513,
+                     "strategy": "hash-window-v1", "shuffle_buffer": 2048}
+        acquire_data.acquire(rows, output / stage, validation_fraction=0.2, max_bytes=None,
+                             max_documents=original["documents"], arguments=arguments,
+                             repo=repo, config=config, revision=revision, license_text=license_text)
+
+
+def prepare_sources(root, manifests):
+    training_tokenizer()
+    for stage, manifest in manifests.items():
+        raw, prepared = root / stage, root / (stage + "-prepared")
+        repo, revision, config, _, _ = SOURCES[stage]
+        # Keep the short identifiers used in the original pilot manifests.
+        # Full source terms are recorded and checked in acquisition_manifest.json.
+        license_id = {"web": "ODC-By-1.0", "wiki": "CC-BY-SA-3.0/GFDL"}[stage]
+        provenance = {"name": repo + ":" + config, "revision": revision, "license": license_id}
+        if not prepared.exists():
+            prepare_jsonl(prepared, train_input=raw / "train.jsonl", validation_input=raw / "validation.jsonl",
+                          source_provenance=provenance)
+        info = validate_dataset(prepared)
+        if info["source_provenance"] != provenance:
+            raise ValueError(f"stale provenance for {stage}")
+        for split in ("train", "validation"):
+            if info["inputs"][split]["sha256"] != manifest["files"][split + ".jsonl"]["sha256"]:
+                raise ValueError(f"stale prepared data for {stage}/{split}")
+            part = info["splits"][split]
+            print(stage, split, part["documents"], "documents", part["tokens"], "tokens")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-chat", choices=("sft", "dpo"))
+    mode.add_argument("--pilot-output", type=Path, help="derive a separate corpus with one window per document")
+    parser.add_argument("--skip-docs", type=int, nargs=2, metavar=("WEB", "WIKI"))
+    args = parser.parse_args()
+    if args.skip_docs and not args.pilot_output:
+        parser.error("--skip-docs requires --pilot-output")
+    if args.verify_chat:
+        training_tokenizer()
+        verify_source(args.root / (args.verify_chat + ".jsonl"), args.verify_chat)
+        return
+    root = args.root
+    manifests = verify_documents(root)
+    if args.pilot_output:
+        sample_pilot(root, args.pilot_output, args.skip_docs or [0, 0], manifests)
+        root = args.pilot_output
+        manifests = verify_documents(root)
+    prepare_sources(root, manifests)
+
+
+if __name__ == "__main__":
+    main()

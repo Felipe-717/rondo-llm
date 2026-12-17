@@ -1,0 +1,84 @@
+{
+  "method": "13_word_exact_nfc_casefold_v1",
+  "test_phrases": 93843,
+  "corpora": {
+    "web": {
+      "revision": "c0c06e94fd3a44ae9e802b2b0fc533817601eb5e",
+      "config": "spa_Latn",
+      "train": {
+        "documents": 702,
+        "tokens": 269683,
+        "raw_sha256": "36940caa4f361eadf6272e1e6971df11ad49bfad516a97e449a1af4c69de94b5",
+        "targets": 268981,
+        "test_hits": 0,
+        "validation_hits": 22
+      },
+      "validation": {
+        "documents": 155,
+        "tokens": 60391,
+        "raw_sha256": "ecf91c5e0340b8c0661133f61d99782d4456de01d5d3f450544c960243ecb56c",
+        "targets": 60236,
+        "test_hits": 0
+      }
+    },
+    "wiki": {
+      "revision": "b04c8d1ceb2f5cd4588862100d08de323dccfbaa",
+      "config": "20231101.es",
+      "train": {
+        "documents": 271,
+        "tokens": 131968,
+        "raw_sha256": "a536f046273f075a1ff6b6f4911a2b29bcc707eb44778a61707fcf7e3ded1fb9",
+        "targets": 131697,
+        "test_hits": 0,
+        "validation_hits": 27
+      },
+      "validation": {
+        "documents": 50,
+        "tokens": 24549,
+        "raw_sha256": "b0a903e9b4e52e932411c9afafd80af7b29d9707b1bafdf40272e3d467863156",
+        "targets": 24499,
+        "test_hits": 0
+      }
+    }
+  },
+  "clean": {
+    "web": {
+      "revision": "c0c06e94fd3a44ae9e802b2b0fc533817601eb5e",
+      "config": "spa_Latn",
+      "train": {
+        "documents": 680,
+        "tokens": 263025,
+        "raw_sha256": "67973a8c0b384a461e2c80411ef2db49030cebb3ae03cc7bf7b2405433575d80",
+        "targets": 262345,
+        "test_hits": 0,
+        "validation_hits": 0
+      },
+      "validation": {
+        "documents": 155,
+        "tokens": 60391,
+        "raw_sha256": "ecf91c5e0340b8c0661133f61d99782d4456de01d5d3f450544c960243ecb56c",
+        "targets": 60236,
+        "test_hits": 0
+      }
+    },
+    "wiki": {
+      "revision": "b04c8d1ceb2f5cd4588862100d08de323dccfbaa",
+      "config": "20231101.es",
+      "train": {
+        "documents": 244,
+        "tokens": 118179,
+        "raw_sha256": "2c3840bec5d309d8d76eb9d175efb107594e6041319647f8ed4fb316bd87a92b",
+        "targets": 117935,
+        "test_hits": 0,
+        "validation_hits": 0
+      },
+      "validation": {
+        "documents": 50,
+        "tokens": 24549,
+        "raw_sha256": "b0a903e9b4e52e932411c9afafd80af7b29d9707b1bafdf40272e3d467863156",
+        "targets": 24499,
+        "test_hits": 0
+      }
+    }
+  }
+}

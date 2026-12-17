@@ -58,9 +58,9 @@ class CausalSelfAttention(nn.Module):
 
 
 class SwiGLU(nn.Module):
-    def __init__(self, width: int):
+    def __init__(self, width: int, hidden: int | None = None):
         super().__init__()
-        hidden = 8 * width // 3
+        hidden = 8 * width // 3 if hidden is None else hidden
         self.gate_up = nn.Linear(width, 2 * hidden, bias=False)
         self.down = nn.Linear(hidden, width, bias=False)
 
@@ -70,15 +70,20 @@ class SwiGLU(nn.Module):
 
 
 class SequenceBlock(nn.Module):
-    def __init__(self, width: int, mixer: nn.Module):
+    def __init__(self, width: int, mixer: nn.Module, ffn_hidden: int | None = None):
         super().__init__()
         self.mixer_norm = RMSNorm(width)
         self.mixer = mixer
         self.ffn_norm = RMSNorm(width)
-        self.ffn = SwiGLU(width)
+        self.ffn = SwiGLU(width, ffn_hidden)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + self.mixer(self.mixer_norm(x))
+    def forward(self, x: torch.Tensor, gain: torch.Tensor | None = None) -> torch.Tensor:
+        update = self.mixer(self.mixer_norm(x))
+        if gain is not None:
+            # Under autocast the residual is FP32 but the mixer returns BF16.
+            # Rounding gains near one to BF16 erases small learned corrections.
+            update = update * gain.to(x.dtype)
+        x = x + update
         return x + self.ffn(self.ffn_norm(x))
 
 
@@ -98,6 +103,8 @@ class RondoLM(nn.Module):
         gdn_modules: Sequence[nn.Module],
         memory: nn.Module | None = None,
         loops: int = 3,
+        ffn_hidden: int | None = None,
+        loop_balance: bool = False,
     ):
         super().__init__()
         gdn_modules = tuple(gdn_modules)
@@ -105,37 +112,63 @@ class RondoLM(nn.Module):
             raise ValueError("vocab_size, width, n_heads, and loops must be positive")
         if len(gdn_modules) != 6 or len({id(module) for module in gdn_modules}) != 6:
             raise ValueError("provide six distinct GDN modules, one per logical GDN layer")
+        if ffn_hidden is not None and (type(ffn_hidden) is not int or ffn_hidden < 1):
+            raise ValueError("ffn_hidden must be a positive integer")
+        if type(loop_balance) is not bool:
+            raise ValueError("loop_balance must be boolean")
         self.loops = loops
         self.token_embedding = nn.Embedding(vocab_size, width)
         self.memory = memory
-        self.prelude = nn.ModuleList(SequenceBlock(width, g) for g in gdn_modules[:2])
+        self.prelude = nn.ModuleList(SequenceBlock(width, g, ffn_hidden) for g in gdn_modules[:2])
         self.core = nn.ModuleList(
-            [*(SequenceBlock(width, g) for g in gdn_modules[2:5]),
-             SequenceBlock(width, CausalSelfAttention(width, n_heads))]
+            [*(SequenceBlock(width, g, ffn_hidden) for g in gdn_modules[2:5]),
+             SequenceBlock(width, CausalSelfAttention(width, n_heads), ffn_hidden)]
         )
         self.coda = nn.ModuleList(
-            [SequenceBlock(width, gdn_modules[5]),
-             SequenceBlock(width, CausalSelfAttention(width, n_heads))]
+            [SequenceBlock(width, gdn_modules[5], ffn_hidden),
+             SequenceBlock(width, CausalSelfAttention(width, n_heads), ffn_hidden)]
         )
+        # One vector per (budget, pass), ordered (1,1), (2,1), (2,2), ...
+        # Separate vectors keep unused budgets out of AdamW updates.
+        self.loop_balance = nn.ParameterList(
+            nn.Parameter(torch.zeros(width)) for _ in range(loops * (loops + 1) // 2)
+        ) if loop_balance else None
         self.final_norm = RMSNorm(width)
         self.lm_head = nn.Linear(width, vocab_size, bias=False)
         self.lm_head.weight = self.token_embedding.weight
         # Tied weights: the default N(0,1) embedding gives logits of std ~sqrt(width) and an initial loss in the hundreds (measured ~946 at width 1056).
         nn.init.normal_(self.token_embedding.weight, std=0.02)
 
-    def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
-        """Map token IDs [batch, sequence] to logits [batch, sequence, vocab]."""
+    def forward_features(self, token_ids: torch.Tensor, *, loops: int | None = None) -> torch.Tensor:
+        budget = self.loops if loops is None else loops
+        if type(budget) is not int or not 1 <= budget <= self.loops:
+            raise ValueError(f"loops must be an integer between 1 and {self.loops}")
         x = self.token_embedding(token_ids)
         if self.memory is not None:
             x = self.memory(x, token_ids)
         for block in self.prelude:
             x = block(x)
         prelude = x
-        for loop_index in range(self.loops):
+        for loop_index in range(budget):
             if loop_index:
                 x = x + prelude
-            for block in self.core:
-                x = block(x)
+            if self.loop_balance is None:
+                for block in self.core:
+                    x = block(x)
+            else:
+                # Modulate only the mixer residuals. For each channel,
+                # 3 * gdn_gain + attn_gain = 4. This does not constrain norms.
+                offset = budget * (budget - 1) // 2 + loop_index
+                delta = self.loop_balance[offset].tanh()
+                gdn_gain, attn_gain = 1 - delta / 3, 1 + delta
+                for index, block in enumerate(self.core):
+                    x = block(x, attn_gain if index == 3 else gdn_gain)
         for block in self.coda:
             x = block(x)
-        return self.lm_head(self.final_norm(x))
+        return self.final_norm(x)
+
+    def forward(self, token_ids: torch.Tensor, *, loops: int | None = None,
+                last_only: bool = False) -> torch.Tensor:
+        """Score the sequence or its last position at the requested depth."""
+        features = self.forward_features(token_ids, loops=loops)
+        return self.lm_head(features[:, -1:] if last_only else features)
