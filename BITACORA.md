@@ -275,3 +275,10 @@ Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
   - Desenrollando las 3 pasadas equivale a 341.480.832 parámetros de cómputo.
   - El estado de AdamW se estima en 1,46 GiB.
   - RTX 3050 Laptop (4 GiB), batch 2 × 511, bf16, forward + backward (`scripts/measure_loop_modes.py`): `add` usa 3,03 GiB de pico y alcanza 3.902 tok/s. `attnres` usa 3,36 GiB y 2.943 tok/s, un 25 % más lento. La versión sin optimizar usaba 4,61 GiB y 273 tok/s.
+
+## 2026-12-17 (America/Bogota) - Verificación de JEPA y encaje en Rondo
+
+- **Revisión.** Se consultaron las seis referencias de `tmp/jepa/nota.md` y sus recursos asociados. El [informe](docs/JEPA_RONDO.md) compara alternativas para el núcleo recurrente y describe cómo evaluarlas en español.
+- **Resultados publicados.** En GSM8K, la tabla 3 de [StepJEPA v3](https://arxiv.org/abs/2611.40377v3) registra 9,9 evaluaciones del modelo frente a 31,3 con CoT. La precisión fue del 45,4 % y el 48,5 %, respectivamente. La [versión 3 de JEPA-Reasoner](https://arxiv.org/abs/2512.19171v3) añade a Woodruff a la lista de autores.
+- **Verificación de pesos.** La [ficha de Platonic JEPA Wiki BERT-L](https://huggingface.co/galilai-group/platonic-jepa-wiki-bert-l) anuncia 335 M. La suma de las dimensiones multiplicadas de cada tensor de la cabecera de Safetensors dio 334.092.288 parámetros, en coincidencia con la [API](https://huggingface.co/api/models/galilai-group/platonic-jepa-wiki-bert-l).
+- **Propuesta y siguiente paso.** Comparar en SFT la pérdida auxiliar JEPA con un control de peso cero, partiendo de los checkpoints del piloto de 21,8 M con `attnres` y tres pasadas, semillas 0 a 2. Usar trazas sintéticas verificadas e intercambiar estados entre problemas para comprobar si afectan la respuesta. No se ejecutaron entrenamientos ni se midió el rendimiento de esta propuesta. Gasto en nube de la sesión de USD 0.
