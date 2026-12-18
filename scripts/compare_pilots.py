@@ -34,8 +34,9 @@ def check_plan(run, reference, manifests):
     if not plan["target_met"] or plan["manifests"] != manifests:
         raise ValueError(f"{run}: different manifests or incomplete plan")
     if reference:
-        for key in ("tokens", "by_source", "steps", "seed", "micro_batch", "accum_steps", "wiki_fraction"):
-            if plan[key] != reference[key]:
+        # Older plans record wiki_fraction; newer ones record the whole mix.
+        for key in ("tokens", "by_source", "steps", "seed", "micro_batch", "accum_steps", "wiki_fraction", "mix"):
+            if plan.get(key) != reference.get(key):
                 raise ValueError(f"{run}: different {key}")
         for key in ("vocab_size", "width", "n_heads", "ffn_hidden", "context_length", "ngram_memory"):
             if plan["config"][key] != reference["config"][key]:

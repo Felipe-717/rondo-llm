@@ -28,9 +28,17 @@ def verify_source(raw, stage):
     return manifest
 
 
+DOCUMENT_STAGES = ("web", "wiki", "edu", "books", "en")
+# Short license identifiers for prepared manifests; full terms live in acquisition_manifest.json.
+LICENSE_IDS = {"web": "ODC-By-1.0", "wiki": "CC-BY-SA-3.0/GFDL", "edu": "no declarada",
+               "books": "dominio publico (editor)", "en": "ODC-By-1.0"}
+
+
 def verify_documents(root):
+    """Verify web, wiki and any other acquired document source; no text may repeat across them."""
     seen, manifests = set(), {}
-    for stage in ("web", "wiki"):
+    stages = [s for s in DOCUMENT_STAGES if s in ("web", "wiki") or (root / s).exists()]
+    for stage in stages:
         raw = root / stage
         manifest = manifests[stage] = verify_source(raw, stage)
         for split in ("train", "validation"):
@@ -96,9 +104,7 @@ def prepare_sources(root, manifests):
     for stage, manifest in manifests.items():
         raw, prepared = root / stage, root / (stage + "-prepared")
         repo, revision, config, _, _ = SOURCES[stage]
-        # Keep the short identifiers used in the original pilot manifests.
-        # Full source terms are recorded and checked in acquisition_manifest.json.
-        license_id = {"web": "ODC-By-1.0", "wiki": "CC-BY-SA-3.0/GFDL"}[stage]
+        license_id = LICENSE_IDS[stage]
         provenance = {"name": repo + ":" + config, "revision": revision, "license": license_id}
         if not prepared.exists():
             prepare_jsonl(prepared, train_input=raw / "train.jsonl", validation_input=raw / "validation.jsonl",
@@ -119,7 +125,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--verify-chat", choices=("sft", "dpo"))
     mode.add_argument("--pilot-output", type=Path, help="derive a separate corpus with one window per document")
-    parser.add_argument("--skip-docs", type=int, nargs=2, metavar=("WEB", "WIKI"))
+    parser.add_argument("--skip-docs", type=int, nargs="+", help="one per source present, in order web wiki edu books en")
     args = parser.parse_args()
     if args.skip_docs and not args.pilot_output:
         parser.error("--skip-docs requires --pilot-output")
@@ -130,7 +136,7 @@ def main():
     root = args.root
     manifests = verify_documents(root)
     if args.pilot_output:
-        sample_pilot(root, args.pilot_output, args.skip_docs or [0, 0], manifests)
+        sample_pilot(root, args.pilot_output, args.skip_docs or [0] * len(manifests), manifests)
         root = args.pilot_output
         manifests = verify_documents(root)
     prepare_sources(root, manifests)

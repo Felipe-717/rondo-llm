@@ -10,6 +10,8 @@ CHAT_DATA=${CHAT_DATA:-$DATA}
 CONFIG=${CONFIG:-configs/rondo-es-pilot.json}
 VARIANT=${VARIANT:-x3}
 SEED=${SEED:-0}
+# Token weights per source, first is primary. Two-source pilots: MIX="web=80 wiki=20".
+MIX=${MIX:-web=45 edu=20 wiki=15 books=10 en=10}
 RUN=${RUN:-runs/$(basename "$CONFIG" .json)/$VARIANT-s$SEED}
 stage=${1:-help}
 if (( $# )); then shift; fi
@@ -27,10 +29,13 @@ t = training_tokenizer()
 print(TOKENIZER_NAME, TOKENIZER_REVISION, len(t))
 PY
     ;;
-  web|wiki|sft-data|dpo-data)
+  web|wiki|edu|books|en|sft-data|dpo-data)
     case "$stage" in
       web) options=(web --output "$DATA/web" --max-rows "${WEB_ROWS:-1000}" --max-bytes "${WEB_BYTES:-5000000}") ;;
       wiki) options=(wiki --output "$DATA/wiki" --max-rows "${WIKI_ROWS:-750}" --max-bytes "${WIKI_BYTES:-6000000}") ;;
+      edu) options=(edu --output "$DATA/edu" --max-rows "${EDU_ROWS:-20000}" --max-bytes "${EDU_BYTES:-2000000}") ;;
+      books) options=(books --output "$DATA/books" --max-rows "${BOOKS_ROWS:-2000}" --max-bytes "${BOOKS_BYTES:-1000000}") ;;
+      en) options=(en --output "$DATA/en" --max-rows "${EN_ROWS:-1000}" --max-bytes "${EN_BYTES:-1000000}") ;;
       sft-data) options=(sft --output "$CHAT_DATA/sft.jsonl" --max-rows "${SFT_ROWS:-15000}" --max-examples "${SFT_EXAMPLES:-512}") ;;
       dpo-data) options=(dpo --output "$CHAT_DATA/dpo.jsonl" --max-rows "${DPO_ROWS:-16401}" --max-examples "${DPO_EXAMPLES:-256}") ;;
     esac
@@ -43,13 +48,13 @@ PY
     flags=()
     if [[ "$stage" == train ]]; then flags+=(--train); fi
     python -m scripts.train_spanish --config "$CONFIG" --data "$DATA" --output "$RUN" \
-      --variant "$VARIANT" --seed "$SEED" --target-tokens "${TARGET:-180000}" \
+      --variant "$VARIANT" --seed "$SEED" --target-tokens "${TARGET:-180000}" --mix $MIX \
       --micro-batch "${MICRO_BATCH:-1}" --accum-steps "${ACCUM_STEPS:-3}" \
       --eval-windows "${EVAL_WINDOWS:-8}" "${flags[@]}" "$@"
     ;;
   eval)
     python -m scripts.compare_loops --config "$RUN/config.json" --checkpoint "$RUN/pretrain.pt" \
-      --input "$DATA/web-prepared/manifest.json" "$DATA/wiki-prepared/manifest.json" \
+      --input "$DATA"/*-prepared/manifest.json \
       --output "$RUN/eval.json" "$@"
     ;;
   sft|dpo)
@@ -68,8 +73,8 @@ PY
       --eval-every "${POST_EVAL:-100}" --save-every "${POST_SAVE:-300}" --full-context-only "$@"
     ;;
   help|-h|--help)
-    echo "Stages: tokenizer | web|wiki|sft-data|dpo-data [--download] | prepare | plan | train [--resume] | eval | sft | dpo"
-    echo "See docs/RONDO_ES.md. DATA=$DATA CONFIG=$CONFIG VARIANT=$VARIANT RUN=$RUN"
+    echo "Stages: tokenizer | web|wiki|edu|books|en|sft-data|dpo-data [--download] | prepare | plan | train [--resume] | eval | sft | dpo"
+    echo "See docs/RONDO_ES.md. DATA=$DATA CONFIG=$CONFIG VARIANT=$VARIANT MIX=\"$MIX\" RUN=$RUN"
     ;;
   *) echo "Unknown stage: $stage" >&2; exit 2 ;;
 esac

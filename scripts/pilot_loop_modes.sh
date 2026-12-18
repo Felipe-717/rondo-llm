@@ -13,7 +13,7 @@ for seed in 0 1 2; do
     start=$(date +%s)
     python -m scripts.train_spanish --config configs/pilot-loop-modes/pilot-$mode.json --data data/rondo-es-pilot \
       --output "$out" --variant x3 --seed $seed --target-tokens 1200000 --micro-batch 4 --accum-steps 2 \
-      --eval-windows 32 --train > "$out.log" 2>&1
+      --eval-windows 32 --mix web=80 wiki=20 --train > "$out.log" 2>&1
     echo "DONE $mode s$seed $(( $(date +%s) - start ))s"
   done
 done

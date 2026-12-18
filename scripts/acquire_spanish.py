@@ -15,6 +15,13 @@ from scripts.sft import prompt_key
 
 # Read only relevant columns. In particular, FineWeb2-HQ also ships embeddings.
 SOURCES = {
+    "edu": ("latam-gpt/fineweb2-spa_Latn-edu", "afd967ae6a864ba80216b08405cc7523ba959325",
+            "default", "no declarada en la ficha; uso personal", ["id", "text", "int_score"]),
+    "books": ("PleIAs/BDH-Books", "3f15c52d8ba693453fc7552ca9c8f91f360e3f2f",
+              "default", "no declarada en la ficha; dominio publico segun el editor",
+              ["file_id", "complete_text", "Lengua de publicación", "Tipo de documento"]),
+    "en": ("HuggingFaceFW/fineweb-edu", "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+           "sample-10BT", "odc-by", ["id", "text", "language", "int_score"]),
     "web": ("epfml/FineWeb2-HQ", "c0c06e94fd3a44ae9e802b2b0fc533817601eb5e",
             "spa_Latn", "ODC-By-1.0, Common Crawl terms", ["id", "text", "language", "language_score"]),
     "wiki": ("wikimedia/wikipedia", "b04c8d1ceb2f5cd4588862100d08de323dccfbaa",
@@ -24,6 +31,21 @@ SOURCES = {
     "dpo": ("BSC-LT/ALIA-2606-DPO-helpfulness", "f2ab59eef5abd6fa1a4933293e979a89393de248",
             "default", "CC-BY-4.0", ["lang", "prompt", "chosen", "rejected", "id"]),
 }
+
+
+# Where each stage's Parquet files live: (path prefix, file-name prefix).
+FILES = {"web": ("spa_Latn/", ""), "books": ("", "bdh_"), "en": ("sample/10BT/", "")}
+BOOK_LANGUAGE = "Lengua de publicación"
+NON_TEXT_TYPES = ("música", "musica", "mapa", "cartogr", "grabaci", "sonor", "vídeo", "video",
+                  "imagen", "fotograf", "dibujo", "grabado", "partitura")
+
+
+def damaged_ocr(text):
+    """Cheap OCR check: too few letters/spaces, or too many isolated single letters."""
+    words = text.split()
+    letters = sum(c.isalpha() or c.isspace() for c in text) / len(text)
+    singles = sum(len(w) == 1 and w.isalpha() for w in words) / max(1, len(words))
+    return letters < 0.7 or singles > 0.3
 
 
 def training_tokenizer():
@@ -42,10 +64,10 @@ def parquet_rows(stage):
     from huggingface_hub import HfApi, HfFileSystem
 
     repo, revision, config, _, columns = SOURCES[stage]
-    prefix = (config if config != "default" else "data") + "/"
+    prefix, name_prefix = FILES.get(stage, ((config if config != "default" else "data") + "/", "train-"))
     files = HfApi(token=False).list_repo_files(repo, repo_type="dataset", revision=revision)
     paths = sorted(path for path in files if path.startswith(prefix) and path.endswith(".parquet")
-                   and (stage == "web" or Path(path).name.startswith("train-")))
+                   and Path(path).name.startswith(name_prefix))
     if not paths:
         raise ValueError(f"no training files for {repo} ({config})")
     fs = HfFileSystem(token=False)
@@ -55,6 +77,12 @@ def parquet_rows(stage):
             if not set(columns) <= set(parquet.schema_arrow.names):
                 raise ValueError(f"unexpected schema in {path}")
             for group in range(parquet.num_row_groups):
+                if stage == "edu":
+                    scores = parquet.read_row_group(group, columns=["int_score"]).column(0)
+                    if not any(score is not None and score >= 3 for score in scores.to_pylist()):
+                        # Preserve the scan cap without transferring the text column.
+                        yield from ({} for _ in range(len(scores)))
+                        continue
                 if "lang" in columns:
                     # Some row groups contain no Spanish. Avoid transferring their text.
                     langs = parquet.read_row_group(group, columns=["lang"]).column(0)
@@ -68,7 +96,18 @@ def parquet_rows(stage):
 def clean_documents(rows, stage, stats):
     for row in rows:
         stats["scanned"] += 1
-        text = row.get("text")
+        text = row.get("complete_text") if stage == "books" else row.get("text")
+        if stage == "edu" and (row.get("int_score") or 0) < 3:
+            stats["score"] += 1
+            continue
+        if stage == "books":
+            kind = (row.get("Tipo de documento") or "").lower()
+            if row.get(BOOK_LANGUAGE) != "spa" or any(word in kind for word in NON_TEXT_TYPES):
+                stats["language_or_type"] += 1
+                continue
+            if isinstance(text, str) and text and damaged_ocr(text):
+                stats["ocr"] += 1
+                continue
         if stage == "web" and (row.get("language") != "spa" or (row.get("language_score") or 0) < 0.8):
             stats["language"] += 1
             continue
@@ -80,7 +119,24 @@ def clean_documents(rows, stage, stats):
         if len(lines) >= 5 and len(set(lines)) < 0.7 * len(lines):
             stats["repeated_lines"] += 1
             continue
-        yield {"id": row["id"], "text": text}
+        yield {"id": row["file_id"] if stage == "books" else row["id"], "text": text}
+
+
+def sibling_hashes(output):
+    """Text hashes already acquired by other document sources next to ``output``.
+
+    FineWeb2-HQ and the Latam-GPT edu set both derive from FineWeb2, and preparation
+    rejects any text repeated across sources, so later stages skip earlier ones.
+    """
+    hashes = set()
+    for stage in SOURCES:
+        sibling = output.parent / stage
+        if sibling == output or not (sibling / "acquisition_manifest.json").is_file():
+            continue
+        for split in ("train", "validation"):
+            with (sibling / f"{split}.jsonl").open(encoding="utf-8") as handle:
+                hashes.update(acquire_data.text_hash(json.loads(line)["text"]) for line in handle)
+    return hashes
 
 
 def clean_chat(rows, stage, tokenizer, context, stats):
@@ -128,7 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=SOURCES)
     parser.add_argument("--output", type=Path, required=True, help="directory for web/wiki, JSONL for sft/dpo")
-    parser.add_argument("--max-rows", type=int, required=True, help="scan cap after skipping non-Spanish row groups")
+    parser.add_argument("--max-rows", type=int, required=True, help="scan cap; edu includes rows in score-skipped groups, chat excludes non-Spanish groups")
     parser.add_argument("--max-bytes", type=int, help="UTF-8 text cap for web/wiki")
     parser.add_argument("--max-examples", type=int, help="accepted example cap for sft/dpo")
     parser.add_argument("--context", type=int, default=512)
@@ -160,7 +216,8 @@ def main():
         stream = clean_documents(rows, args.stage, stats)
         manifest = acquire_data.acquire(stream, args.output, validation_fraction=args.validation_fraction,
                                         max_documents=args.max_rows, max_bytes=cap, arguments=plan, repo=repo,
-                                        config=config, revision=revision, license_text=license_text)
+                                        config=config, revision=revision, license_text=license_text,
+                                        exclude_hashes=sibling_hashes(args.output))
         ok = all(manifest["counts"]["written"].values())
     print(json.dumps({"filters": stats, "counts": manifest["counts"]}, ensure_ascii=False))
     if not ok:

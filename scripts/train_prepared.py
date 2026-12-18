@@ -298,6 +298,7 @@ def train_prepared(
     optimizer_factory=None,
     secondary_manifest_path=None,
     secondary_fraction=None,
+    mix_sources=None,
     precision="bf16",
     scaler_factory=None,
     accum_steps=1, log_file=None, log_every=10, eval_every=0, eval_windows=50,
@@ -307,7 +308,8 @@ def train_prepared(
 
     With ``secondary_manifest_path`` the trainer draws windows from both splits at the
     token ratio ``secondary_fraction`` (default 0.05) via ``rondo.mix``; the mix stops
-    when either source is exhausted.
+    when either source is exhausted. ``mix_sources`` (``{name: (manifest.json, weight)}``,
+    three or more, the first being ``manifest_path``) mixes N named sources the same way.
 
     If mixed_depth_steps is positive, train at depth one first, then rotate
     depths 1..K (or depth_cycle) across microbatches for the final N optimizer
@@ -347,7 +349,17 @@ def train_prepared(
         parameters["accum_steps"] = accum_steps
     if micro_batch != 1:
         parameters["micro_batch"] = micro_batch
-    weights = _mixture_weights(secondary_manifest_path, secondary_fraction)
+    if mix_sources is not None:
+        if secondary_manifest_path is not None or secondary_fraction is not None:
+            raise ValueError("use either mix_sources or a secondary manifest, not both")
+        if not isinstance(mix_sources, dict) or len(mix_sources) < 3:
+            raise ValueError("mix_sources needs three or more named sources; use a secondary manifest for two")
+        weights = {name: weight for name, (_, weight) in mix_sources.items()}
+        MixState(weights=weights)  # validates the weights
+        if Path(next(iter(mix_sources.values()))[0]).resolve() != Path(manifest_path).resolve():
+            raise ValueError("the first mix source must be the primary manifest")
+    else:
+        weights = _mixture_weights(secondary_manifest_path, secondary_fraction)
     mixed = weights is not None
     config, config_sha256 = _read_config(config_path)
     if type(mixed_depth_steps) is not int or not 0 <= mixed_depth_steps <= total_steps:
@@ -371,7 +383,21 @@ def train_prepared(
         raise ValueError("validation split has no usable windows")
     secondary = None
     mixture = None
-    if mixed:
+    if mix_sources is not None:
+        names = list(mix_sources)
+        datasets = {names[0]: dataset}
+        for name in names[1:]:
+            path = Path(mix_sources[name][0]).resolve()
+            if path.name != "manifest.json":
+                raise ValueError(f"mix source {name} must point to a prepared dataset's manifest.json")
+            datasets[name] = TokenizedDataset(path.parent, "train")
+            if datasets[name].manifest["tokenizer"] != dataset.manifest["tokenizer"]:
+                raise ValueError("all mix sources must use the primary manifest tokenizer")
+        hashes = {name: ds.start_cursor()["manifest_sha256"] for name, ds in datasets.items()}
+        if len(set(hashes.values())) != len(hashes):
+            raise ValueError("mix source manifests must differ")
+        mixture = {"manifest_sha256": hashes, "weights": dict(weights)}
+    elif mixed:
         secondary_path = Path(secondary_manifest_path).resolve()
         if secondary_path.name != "manifest.json":
             raise ValueError("--secondary-manifest must point to a prepared dataset's manifest.json")
@@ -384,6 +410,7 @@ def train_prepared(
             "secondary_manifest_sha256": secondary.start_cursor()["manifest_sha256"],
             "weights": dict(weights),
         }
+        datasets = {PRIMARY: dataset, SECONDARY: secondary}
     if precision == "fp16":
         # Recorded in metadata so resuming with another precision fails the metadata check.
         parameters["precision"] = precision
@@ -453,8 +480,8 @@ def train_prepared(
     pad_to = context_length if torch.device(device).type == "cuda" else None
     if mixed:
         if resume:
-            _validate_mix_progress(mix_state, {PRIMARY: dataset, SECONDARY: secondary}, trained_tokens)
-        queued = {PRIMARY: deque(), SECONDARY: deque()}
+            _validate_mix_progress(mix_state, datasets, trained_tokens)
+        queued = {name: deque() for name in datasets}
 
         def source_samples(source, source_dataset, start):
             # mix_samples yields each source's samples in order, so the FIFO matches each yielded sample.
@@ -463,8 +490,7 @@ def train_prepared(
                 yield source, window["target_ids"], next_cursor
 
         samples = mix_samples(
-            source_samples(PRIMARY, dataset, mix_state.cursors[PRIMARY]),
-            source_samples(SECONDARY, secondary, mix_state.cursors[SECONDARY]),
+            {name: source_samples(name, ds, mix_state.cursors[name]) for name, ds in datasets.items()},
             state=mix_state,
         )
 

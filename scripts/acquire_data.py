@@ -66,18 +66,19 @@ def _file_info(path, documents):
 
 
 def acquire(rows, output_dir, *, validation_fraction, max_documents, max_bytes, arguments, repo, config, revision,
-            license_text=LICENSE, synthesize_ids=False):
+            license_text=LICENSE, synthesize_ids=False, exclude_hashes=()):
     """Write train/validation JSONL and the manifest atomically; returns the manifest.
 
     ``rows`` is any iterable of mappings with ``id`` and ``text``. ``max_documents`` caps
     rows read from the source; ``max_bytes`` caps UTF-8 bytes of written text (strict).
     ``synthesize_ids`` names rows ``row-<n>`` by stream order for sources without ``id``;
-    that is stable only for a pinned revision.
+    that is stable only for a pinned revision. ``exclude_hashes`` (``text_hash`` values,
+    e.g. from sources acquired earlier) are skipped and counted as duplicates.
     """
     output_dir = Path(output_dir)
     counts = {"rows_read": 0, "invalid": 0, "duplicates": 0, "written": {"train": 0, "validation": 0}}
     written_bytes = {"train": 0, "validation": 0}
-    seen = set()
+    seen = set(exclude_hashes)
     ticker, t0 = Ticker(10.0), time.monotonic()
     source = rows if max_documents is None else itertools.islice(rows, max_documents)
     output_dir.mkdir(parents=True, exist_ok=True)

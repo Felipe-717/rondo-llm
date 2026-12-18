@@ -22,11 +22,27 @@ def variant_config(config, variant):
     return {**config, "loops": loops, "loop_balance": variant == "balanced"}
 
 
-def plan_batches(samples, group_size, context, target):
+DEFAULT_MIX = {"web": 45, "edu": 20, "wiki": 15, "books": 10, "en": 10}
+
+
+def parse_mix(items):
+    """Parse ``name=weight`` items in order, e.g. ``web=45 edu=20``."""
+    mix = {}
+    for item in items:
+        name, sep, weight = item.partition("=")
+        if not sep or not name or name in mix or not weight.isdigit() or int(weight) < 1:
+            raise ValueError(f"invalid mix item {item!r}; use unique name=positive_integer")
+        mix[name] = int(weight)
+    if len(mix) < 2:
+        raise ValueError("a mix needs at least two sources")
+    return mix
+
+
+def plan_batches(samples, group_size, context, target, sources=(PRIMARY, SECONDARY)):
     """Count the same atomic groups the trainer consumes, excluding partial tails."""
     if min(group_size, context, target) < 1:
         raise ValueError("group size, context and target must be positive")
-    totals = {PRIMARY: 0, SECONDARY: 0}
+    totals = {source: 0 for source in sources}
     steps = 0
     iterator = iter(samples)
     while sum(totals.values()) < target:
@@ -43,32 +59,42 @@ def plan_batches(samples, group_size, context, target):
 
 
 def plan_mix(primary, secondary, context, group_size, target, fraction):
+    """Two-source plan with the trainer's primary/secondary names."""
+    weights = _mixture_weights(secondary, fraction)
+    return plan_sources({PRIMARY: (primary, weights[PRIMARY]), SECONDARY: (secondary, weights[SECONDARY])},
+                        context, group_size, target)
+
+
+def plan_sources(sources, context, group_size, target):
+    """Plan ``{name: (manifest.json, weight)}`` exactly as the trainer will mix it."""
     def samples(dataset, source):
         for window, cursor in dataset.iter_windows(context):
             yield source, window["target_ids"], cursor
 
-    first, second = (TokenizedDataset(path.parent, "train") for path in (primary, secondary))
-    if first.start_cursor() == second.start_cursor():
+    datasets = {name: TokenizedDataset(path.parent, "train") for name, (path, _) in sources.items()}
+    hashes = [ds.start_cursor()["manifest_sha256"] for ds in datasets.values()]
+    if len(set(hashes)) != len(hashes):
         raise ValueError("the prepared sources must differ")
-    for dataset in (first, second):
+    for dataset in datasets.values():
         tokenizer = dataset.manifest["tokenizer"]
         if (tokenizer["name"], tokenizer["revision"]) != (TOKENIZER_NAME, TOKENIZER_REVISION):
-            raise ValueError("use the pinned SmolLM tokenizer for both sources")
-    state = MixState(weights=_mixture_weights(secondary, fraction))
-    stream = mix_samples(samples(first, PRIMARY), samples(second, SECONDARY), state=state)
-    plan = plan_batches(stream, group_size, context, target)
-    plan["manifests"] = [ds.start_cursor()["manifest_sha256"] for ds in (first, second)]
+            raise ValueError("use the pinned SmolLM tokenizer for every source")
+    state = MixState(weights={name: weight for name, (_, weight) in sources.items()})
+    stream = mix_samples({name: samples(ds, name) for name, ds in datasets.items()}, state=state)
+    plan = plan_batches(stream, group_size, context, target, sources=tuple(sources))
+    plan["manifests"] = hashes
     return plan
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--data", type=Path, required=True, help="contains web-prepared/ and wiki-prepared/")
+    parser.add_argument("--data", type=Path, required=True, help="contains <source>-prepared/ for each --mix source")
     parser.add_argument("--output", type=Path, required=True, help="separate directory per variant and seed")
     parser.add_argument("--target-tokens", type=int, required=True)
     parser.add_argument("--variant", choices=VARIANTS, default="x3")
-    parser.add_argument("--wiki-fraction", type=float, default=0.2)
+    parser.add_argument("--mix", nargs="+", default=[f"{k}={v}" for k, v in DEFAULT_MIX.items()],
+                        help="token weights per source, first is primary (default: %(default)s)")
     parser.add_argument("--mixed-fraction", type=float, help="final mixed fraction (default 0.25, or 1 with --depth-cycle)")
     parser.add_argument("--depth-cycle", type=int, nargs="+", help="custom recurring budgets, e.g. 2 2 3 2 3 3")
     parser.add_argument("--micro-batch", type=int, default=1)
@@ -95,14 +121,28 @@ def main():
         validate_cycle(args.depth_cycle, 3)
     if mixed and not args.depth_cycle and args.accum_steps < 3:
         parser.error("mixed depth needs at least three accumulation microbatches")
+    try:
+        mix = parse_mix(args.mix)
+    except ValueError as exc:
+        parser.error(str(exc))
     config = variant_config(json.loads(args.config.read_text(encoding="utf-8")), args.variant)
-    primary = args.data / "web-prepared" / "manifest.json"
-    secondary = args.data / "wiki-prepared" / "manifest.json"
-    plan = plan_mix(primary, secondary, config["context_length"], args.micro_batch * args.accum_steps,
-                    args.target_tokens, args.wiki_fraction)
+    manifests = {name: args.data / f"{name}-prepared" / "manifest.json" for name in mix}
+    group = args.micro_batch * args.accum_steps
+    names = list(mix)
+    if len(mix) == 2:
+        # Two sources keep the trainer's legacy primary/secondary names, checkpoints and plans.
+        fraction = mix[names[1]] / sum(mix.values())
+        primary, secondary = manifests.values()
+        plan = plan_mix(primary, secondary, config["context_length"], group, args.target_tokens, fraction)
+        trainer_mix = dict(secondary_manifest_path=secondary, secondary_fraction=fraction)
+    else:
+        primary = manifests[names[0]]
+        sources = {name: (manifests[name], mix[name]) for name in names}
+        plan = plan_sources(sources, config["context_length"], group, args.target_tokens)
+        trainer_mix = dict(mix_sources=sources)
     steps = plan["steps"]
     plan.update(variant=args.variant, config=config, target_tokens=args.target_tokens, seed=args.seed,
-                micro_batch=args.micro_batch, accum_steps=args.accum_steps, wiki_fraction=args.wiki_fraction,
+                micro_batch=args.micro_batch, accum_steps=args.accum_steps, mix=mix,
                 mixed_depth_steps=math.ceil(steps * args.mixed_fraction) if mixed else 0,
                 eval_windows=args.eval_windows)
     if args.depth_cycle:
@@ -125,7 +165,7 @@ def main():
         run_plan.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     result = train_prepared(
         run_config, primary, output / "pretrain.pt", total_steps=steps, seed=args.seed,
-        secondary_manifest_path=secondary, secondary_fraction=args.wiki_fraction,
+        **trainer_mix,
         mixed_depth_steps=plan["mixed_depth_steps"], depth_cycle=args.depth_cycle, accum_steps=args.accum_steps,
         micro_batch=args.micro_batch, max_run_steps=args.max_run_steps, resume=args.resume,
         log_file=output / "train.jsonl", log_every=max(1, steps // 100),
