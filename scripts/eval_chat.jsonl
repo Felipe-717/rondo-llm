@@ -1,0 +1,8 @@
+{"messages":[{"role":"user","content":"¿Qué diferencia hay entre un río y un lago?"},{"role":"assistant","content":"Un río fluye por un cauce. Un lago es una masa de agua rodeada de tierra."}]}
+{"messages":[{"role":"user","content":"Reescribe «Cierra la puerta» como una petición amable."},{"role":"assistant","content":"¿Podrías cerrar la puerta, por favor?"}]}
+{"messages":[{"role":"user","content":"Dame dos ejemplos de animales que ponen huevos."},{"role":"assistant","content":"La gallina y la tortuga."}]}
+{"messages":[{"role":"user","content":"Traduce «good morning» al español."},{"role":"assistant","content":"Buenos días."}]}
+{"messages":[{"role":"user","content":"Resume en una frase. El tren se retrasó por la lluvia. Por eso Ana llegó tarde al trabajo."},{"role":"assistant","content":"Ana llegó tarde al trabajo porque la lluvia retrasó su tren."}]}
+{"messages":[{"role":"user","content":"¿Cuál es el plural de lápiz?"},{"role":"assistant","content":"El plural de lápiz es lápices."}]}
+{"messages":[{"role":"user","content":"Ordena estas palabras alfabéticamente. Sol, árbol, mesa."},{"role":"assistant","content":"Árbol, mesa, sol."}]}
+{"messages":[{"role":"user","content":"¿Cómo se forma el hielo?"},{"role":"assistant","content":"El hielo se forma cuando el agua líquida se enfría hasta congelarse."}]}

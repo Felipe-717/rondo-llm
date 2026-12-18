@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from itertools import islice
 import json
+import re
 from pathlib import Path
 
 from rondo.chat import encode_conversation
@@ -15,6 +16,8 @@ from scripts.sft import prompt_key
 
 # Read only relevant columns. In particular, FineWeb2-HQ also ships embeddings.
 SOURCES = {
+    "gsm-es": ("ericrisco/gsm8k-translated-spanish", "7fd35422762f5f61dd16f45903d5d0effa13892b",
+               "default", "sin declarar en la ficha, original GSM8K MIT", ["question", "answer"]),
     "edu": ("latam-gpt/fineweb2-spa_Latn-edu", "afd967ae6a864ba80216b08405cc7523ba959325",
             "default", "no declarada en la ficha; uso personal", ["id", "text", "int_score"]),
     "books": ("PleIAs/BDH-Books", "3f15c52d8ba693453fc7552ca9c8f91f360e3f2f",
@@ -142,8 +145,22 @@ def sibling_hashes(output):
 def clean_chat(rows, stage, tokenizer, context, stats):
     """Keep entire conversations/pairs only. Do not teach other model identities."""
     seen = set()
+    if stage == "gsm-es":
+        from scripts.eval_stages import PROMPTS
+        from scripts.sft import read_examples
+        seen.update(" ".join(r["prompt"].split()).casefold() for r in read_examples(PROMPTS))
+        context = min(context, 512)
     for row in rows:
         stats["scanned"] += 1
+        if stage == "gsm-es":
+            trace, _, answer = (row.get("answer") or "").rpartition("####")
+            if not trace.strip() or "####" in trace or not re.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)", answer.strip()):
+                stats["invalid"] += 1
+                continue
+            trace = re.sub(r"<<[^<>]*>>", "", trace).strip()
+            row = {"lang": "es", "messages": [
+                {"role": "user", "content": row.get("question")},
+                {"role": "assistant", "content": trace + "\nRespuesta: " + answer.strip().replace(",", "")}]}
         if row.get("lang") != "es":
             stats["language"] += 1
             continue
@@ -152,10 +169,10 @@ def clean_chat(rows, stage, tokenizer, context, stats):
             stats["excluded_task"] += 1
             continue
         try:
-            item = acquire_sft.normalize(row, "sft" if stage == "sft" else "preference")
+            item = acquire_sft.normalize(row, "preference" if stage == "dpo" else "sft")
             messages = item.get("messages") or item["prompt"]
             if (not any(m["role"] == "user" for m in messages)
-                    or messages[-1]["role"] != ("assistant" if stage == "sft" else "user")):
+                    or messages[-1]["role"] != ("user" if stage == "dpo" else "assistant")):
                 raise ValueError("invalid last role")
             if stage == "dpo" and item["chosen"].strip() == item["rejected"].strip():
                 raise ValueError("identical responses")
@@ -169,7 +186,7 @@ def clean_chat(rows, stage, tokenizer, context, stats):
         if key in seen:
             stats["duplicate"] += 1
             continue
-        if stage == "sft":
+        if stage != "dpo":
             encoded = (encode_conversation(tokenizer, messages, context + 1),)
         else:
             encoded = encode_pair(tokenizer, item, context + 1)
@@ -191,7 +208,7 @@ def main():
     parser.add_argument("--validation-fraction", type=float, default=0.02, help="web/wiki document holdout")
     parser.add_argument("--download", action="store_true")
     args = parser.parse_args()
-    chat = args.stage in ("sft", "dpo")
+    chat = args.stage in ("sft", "dpo", "gsm-es")
     cap = args.max_examples if chat else args.max_bytes
     if (not cap or cap < 1 or args.max_rows < 1 or args.context < 1
             or not 0 < args.validation_fraction < 1):
@@ -210,7 +227,7 @@ def main():
         stream = clean_chat(rows, args.stage, training_tokenizer(), args.context, stats)
         manifest = acquire_sft.acquire(stream, args.output, repo=repo, config=config, revision=revision,
                                        split="train", license=license_text, max_examples=cap,
-                                       format="sft" if args.stage == "sft" else "preference")
+                                       format="preference" if args.stage == "dpo" else "sft")
         ok = manifest["counts"]["written"] > 0
     else:
         stream = clean_documents(rows, args.stage, stats)

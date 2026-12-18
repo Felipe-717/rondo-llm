@@ -16,7 +16,7 @@ def load_model_for_inference(checkpoint_path, config_path, device):
     if not isinstance(checkpoint, dict) or not isinstance(checkpoint.get("metadata"), dict):
         raise ValueError("invalid checkpoint metadata")
     metadata = checkpoint["metadata"]
-    if checkpoint.get("format") in ("rondo-sft-1", "rondo-dpo-1"):
+    if checkpoint.get("format") in ("rondo-sft-1", "rondo-dpo-1", "rondo-grpo-1"):
         architecture = metadata.get("config")
         expected_revision = TOKENIZER_REVISION
     elif checkpoint.get("format_version") == CHECKPOINT_FORMAT_VERSION:

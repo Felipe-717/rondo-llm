@@ -12,7 +12,7 @@ from scripts.acquire_spanish import SOURCES, training_tokenizer
 
 
 def verify_source(raw, stage):
-    chat = stage in ("sft", "dpo")
+    chat = stage in ("sft", "dpo", "gsm-es")
     path = raw.with_name(raw.name + ".manifest.json") if chat else raw / "acquisition_manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     repo, rev, config, license_text, _ = SOURCES[stage]
@@ -21,7 +21,7 @@ def verify_source(raw, stage):
         raise ValueError(f"unexpected source in {path}")
     if chat:
         count = manifest["counts"]["written"]
-        expected = "sft" if stage == "sft" else "preference"
+        expected = "preference" if stage == "dpo" else "sft"
         if (manifest["format"] != expected or not count
                 or acquire_data._file_info(raw, count)["sha256"] != manifest["sha256"]):
             raise ValueError(f"corrupt or empty {raw}")
@@ -123,7 +123,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--verify-chat", choices=("sft", "dpo"))
+    mode.add_argument("--verify-chat", choices=("sft", "dpo", "gsm-es"))
     mode.add_argument("--pilot-output", type=Path, help="derive a separate corpus with one window per document")
     parser.add_argument("--skip-docs", type=int, nargs="+", help="one per source present, in order web wiki edu books en")
     args = parser.parse_args()

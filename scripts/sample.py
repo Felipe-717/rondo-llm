@@ -16,7 +16,10 @@ from rondo.inference import load_model_for_inference
 
 
 @torch.no_grad()
-def sample_tokens(model, input_ids, context_length, max_new_tokens, temperature, top_k, stop_ids, device, *, loops=None):
+def sample_tokens(model, input_ids, context_length, max_new_tokens, temperature, top_k, stop_ids, device,
+                  *, loops=None, repetition_penalty=1.0, include_stop=False, logps=None):
+    if not 1 <= repetition_penalty < float("inf"):
+        raise ValueError("repetition penalty must be finite and >= 1")
     if not input_ids or context_length < 1 or max_new_tokens < 0 or temperature < 0 or top_k < 1:
         raise ValueError("invalid sampling parameters")
     sequence = list(input_ids)
@@ -31,12 +34,25 @@ def sample_tokens(model, input_ids, context_length, max_new_tokens, temperature,
                 logits = model(inputs, **kwargs)[0, -1].float()
         else:
             logits = model(inputs, **kwargs)[0, -1].float()
+        if repetition_penalty != 1 and generated:
+            seen = list(set(generated))
+            logits = logits.clone()
+            scores = logits[seen]
+            logits[seen] = torch.where(scores < 0, scores * repetition_penalty, scores / repetition_penalty)
         if temperature == 0:
             token = int(logits.argmax().item())
+        elif logps is not None:
+            if top_k < logits.numel():
+                raise ValueError("rollouts require full vocabulary sampling")
+            scores = torch.log_softmax(logits / temperature, dim=-1)
+            token = int(torch.multinomial(scores.exp(), 1).item())
+            logps.append(scores[token].clone())
         else:
             values, indices = torch.topk(logits / temperature, min(top_k, logits.numel()))
             token = int(indices[torch.multinomial(torch.softmax(values, dim=-1), 1)].item())
         if token in stop_ids:
+            if include_stop:
+                generated.append(token)
             break
         generated.append(token)
         sequence.append(token)
@@ -53,6 +69,7 @@ def main():
     parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=40)
+    parser.add_argument("--repetition-penalty", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output")
     parser.add_argument("--chat", action="store_true")
@@ -74,7 +91,8 @@ def main():
             if args.chat:
                 stop.add(IM_END)
             tokens = sample_tokens(model, ids, config["context_length"], args.max_new_tokens,
-                                   args.temperature, args.top_k, stop, device, loops=args.loops)
+                                   args.temperature, args.top_k, stop, device, loops=args.loops,
+                                   repetition_penalty=args.repetition_penalty)
             record = {"prompt": prompt, "completion": tokenizer.decode(tokens), "tokens": tokens,
                       "loops": args.loops if args.loops is not None else config["loops"],
                       "seed": args.seed, "temperature": args.temperature, "top_k": args.top_k}

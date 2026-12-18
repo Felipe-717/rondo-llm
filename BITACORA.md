@@ -300,3 +300,20 @@ Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
 - **Ejecutores.** Codex Terra (high) se bloqueó la primera vez por falta de red y de Python en su sandbox. En la segunda ronda escribió la adquisición con el nombre de columna corrupto (`Lengua de publicaciÃ³n`), que habría descartado todos los libros. Claude corrigió eso y escribió la mezcla, la integración y las pruebas.
 - **Verificación.** Suite en WSL: 265 pasan, 2 omitidas. Pruebas nuevas: mezcla de cinco fuentes dentro de la cota y reanudable, entrenamiento de tres fuentes igual al plan y reanudable bit a bit, `--mix`, filtros de edu, libros e inglés, y omisión de duplicados entre fuentes. No se descargaron datos ni se entrenó. Gasto en nube: USD 0.
 - **Siguiente paso.** En el pod: descargar las cinco fuentes con topes para 400 M de tokens, preparar, revisar `plan` (`target_met`, `by_source`) y una muestra de 100 libros para calibrar el filtro OCR antes de entrenar.
+
+## 2026-12-17 (America/Bogota) - Post-entrenamiento: DPO, evaluación por etapa, SFT con trazas y GRPO
+
+Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
+
+- **Diagnóstico (medido en `runs/pod-results/`).** El post-entrenamiento anterior no mejoró entre etapas. DPO usaba solo AdamW a 5e-7: en 250 pasos la pérdida fue de 0,693 a 0,674, el margen 0,05 y la precisión de preferencia 0,61, y a temperatura 0 SFT y DPO respondían casi igual. SFT cambió el formato, pero no los hechos, que dependen del modelo base. No había evaluación común entre etapas.
+- **Implementado (Astra 6.3 medium; Claude revisó el diff).**
+  - DPO por defecto con AdamW 5e-6 y 10 pasos de calentamiento (`DPO_LR`, `DPO_WARMUP`). Es una hipótesis a calibrar en el piloto.
+  - `scripts/eval_stages.py` compara base, SFT, SFT con trazas, DPO y GRPO con 16 preguntas fijas de respuesta numérica, NLL de chat, repetición de 4-gramas, longitud y salidas anónimas para comparación a ciegas.
+  - `sample_tokens` admite penalización de repetición opcional (apagada por defecto).
+  - `scripts/build_reasoning_sft.py` genera problemas en español de 1 a 6 operaciones con traza exacta y `Respuesta: N`, con familias distintas en train, validación y prueba (máximo observado 212 tokens).
+  - Etapa opcional `gsm-es` ([ericrisco/gsm8k-translated-spanish](https://huggingface.co/datasets/ericrisco/gsm8k-translated-spanish) `7fd35422`). MGSM español queda reservado para evaluación.
+  - `scripts/grpo.py` usa recompensa verificable (acierto + 0,05 por formato − 0,1 por truncado), 8 muestras por pregunta, ventaja normalizada por grupo, recorte de 0,2 y KL k3 contra el SFT con trazas congelado (β 0,04).
+  - Etapas `reasoning-data`, `sft-reasoning`, `grpo` y `eval-stages` en `rondo_es.sh`, documentadas en [RONDO_ES](docs/RONDO_ES.md).
+- **Verificación.** Suite en WSL: 274 pasan, 2 omitidas. Astra no pudo hacer commit por permisos de `.git`. No se entrenó ni se descargaron datos. Gasto en nube: USD 0.
+- **Limitaciones.** GRPO genera sin caché KV, una muestra a la vez: estimado de 25 a 100 min para 100 grupos en la 4090, sin medir. Las filas de `gsm-es` no traen el campo `answer` entero que GRPO necesita, así que por ahora GRPO usa solo las trazas sintéticas.
+- **Siguiente paso.** En el piloto de 21,8 M: barrer la tasa de DPO (5e-7, 2e-6, 5e-6) y probar SFT con trazas más GRPO, midiendo con `eval-stages` antes de usar la 4090.

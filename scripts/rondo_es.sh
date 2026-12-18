@@ -7,6 +7,7 @@ export TOKENIZERS_PARALLELISM=false
 export PYTHONUNBUFFERED=1
 DATA=${DATA:-data/rondo-es-pilot}
 CHAT_DATA=${CHAT_DATA:-$DATA}
+REASONING=${REASONING:-$CHAT_DATA/reasoning}
 CONFIG=${CONFIG:-configs/rondo-es-pilot.json}
 VARIANT=${VARIANT:-x3}
 SEED=${SEED:-0}
@@ -57,6 +58,34 @@ PY
       --input "$DATA"/*-prepared/manifest.json \
       --output "$RUN/eval.json" "$@"
     ;;
+  reasoning-data)
+    python -m scripts.build_reasoning_sft --output "$REASONING" --seed "$SEED" \
+      --train "${REASONING_EXAMPLES:-3000}" --holdout "${REASONING_HOLDOUT:-64}" "$@"
+    ;;
+  sft-reasoning|grpo)
+    if [[ -e "$RUN/$stage.pt" || -e "$RUN/$stage-log.jsonl" ]]; then
+      echo "Existing output for $stage in $RUN" >&2; exit 1
+    fi
+    common=(--config "$RUN/config.json" --seed "$SEED" --data "$REASONING/train.jsonl"
+      --validation "$REASONING/validation.jsonl" --output "$RUN/$stage.pt" --log-file "$RUN/$stage-log.jsonl")
+    if [[ "$stage" == sft-reasoning ]]; then
+      python -m scripts.sft "${common[@]}" --pretrained "$RUN/sft.pt" --full-context-only \
+        --micro-batch "${POST_BATCH:-1}" --accum-steps "${POST_ACCUM:-3}" --steps "${TRACE_STEPS:-500}" \
+        --eval-every "${POST_EVAL:-100}" --save-every "${POST_SAVE:-300}" "$@"
+    else
+      python -m scripts.grpo "${common[@]}" --sft "$RUN/sft-reasoning.pt" --steps "${GRPO_STEPS:-100}" \
+        --group-size "${GRPO_GROUP:-8}" --max-new-tokens "${GRPO_TOKENS:-128}" \
+        --eval-every "${GRPO_EVAL:-50}" --val-groups "${GRPO_VAL:-4}" --save-every "${GRPO_SAVE:-50}" "$@"
+    fi
+    ;;
+  eval-stages)
+    checkpoints=(--checkpoint base "$RUN/pretrain.pt" --checkpoint sft "$RUN/sft.pt")
+    for name in sft-reasoning dpo grpo; do
+      if [[ -f "$RUN/$name.pt" ]]; then checkpoints+=(--checkpoint "$name" "$RUN/$name.pt"); fi
+    done
+    python -m scripts.eval_stages --config "$RUN/config.json" "${checkpoints[@]}" --seed "$SEED" \
+      --output "${EVAL_OUTPUT:-$RUN/stages}" --max-new-tokens "${EVAL_TOKENS:-128}" "$@"
+    ;;
   sft|dpo)
     python -m scripts.prepare_spanish "$CHAT_DATA" --verify-chat "$stage"
     if [[ -e "$RUN/$stage.pt" || -e "$RUN/$stage-log.jsonl" ]]; then
@@ -65,7 +94,7 @@ PY
     if [[ "$stage" == sft ]]; then
       source=(--pretrained "$RUN/pretrain.pt")
     else
-      source=(--sft "$RUN/sft.pt")
+      source=(--sft "${DPO_SFT:-$RUN/sft.pt}" --lr-adamw "${DPO_LR:-5e-6}" --warmup-steps "${DPO_WARMUP:-10}")
     fi
     python -m "scripts.$stage" --config "$RUN/config.json" "${source[@]}" --data "$CHAT_DATA/$stage.jsonl" \
       --output "$RUN/$stage.pt" --log-file "$RUN/$stage-log.jsonl" --seed "$SEED" \
@@ -73,7 +102,7 @@ PY
       --eval-every "${POST_EVAL:-100}" --save-every "${POST_SAVE:-300}" --full-context-only "$@"
     ;;
   help|-h|--help)
-    echo "Stages: tokenizer | web|wiki|edu|books|en|sft-data|dpo-data [--download] | prepare | plan | train [--resume] | eval | sft | dpo"
+    echo "Stages: tokenizer | web|wiki|edu|books|en|sft-data|dpo-data [--download] | prepare | plan | train [--resume] | eval | sft | reasoning-data | sft-reasoning | dpo | grpo | eval-stages"
     echo "See docs/RONDO_ES.md. DATA=$DATA CONFIG=$CONFIG VARIANT=$VARIANT MIX=\"$MIX\" RUN=$RUN"
     ;;
   *) echo "Unknown stage: $stage" >&2; exit 2 ;;

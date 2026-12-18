@@ -78,7 +78,7 @@ def response_logp(model, encoded, device):
     return scores[0], counts[0]
 
 
-def batch_response_logp(model, examples, device, *, loops=None):
+def batch_response_logp(model, examples, device, *, loops=None, per_token=False, temperature=1.0):
     if not examples:
         raise ValueError('batch must not be empty')
     counts = [sum(label != -100 for label in labels[1:]) for _, labels in examples]
@@ -97,13 +97,18 @@ def batch_response_logp(model, examples, device, *, loops=None):
         with context:
             hidden = model.forward_features(inputs, loops=loops)
             logits = model.lm_head(hidden[rows, columns])
-        losses = F.cross_entropy(logits.float(), labels, reduction='none')
+        losses = F.cross_entropy(logits.float() / temperature if temperature != 1 else logits.float(),
+                                 labels, reduction='none')
+        if per_token:
+            return -losses, counts
         return -torch.stack([part.sum() for part in losses.split(counts)]), counts
     targets = torch.tensor([labels[1:] + [-100] * (width - len(labels) + 1) for _, labels in examples],
                            dtype=torch.long, device=device)
     with context:
         logits = (model(inputs) if loops is None else model(inputs, loops=loops)).float()
-    losses = F.cross_entropy(logits.transpose(1, 2), targets, ignore_index=-100, reduction='none')
+    losses = F.cross_entropy(logits.transpose(1, 2) / temperature, targets, ignore_index=-100, reduction='none')
+    if per_token:
+        return -losses[targets != -100], counts
     return -losses.sum(dim=1), counts
 
 
@@ -129,8 +134,12 @@ def train(args, *, mode='sft'):
         raise ValueError('learning rates must be finite and positive')
     if mode == 'dpo' and (not math.isfinite(args.beta) or args.beta <= 0):
         raise ValueError('beta must be finite and positive')
+    if mode == 'dpo' and args.warmup_steps < 0:
+        raise ValueError('warmup-steps must be nonnegative')
     source = args.pretrained if mode == 'sft' else args.sft
     inputs = {Path(source).resolve(), Path(args.data).resolve(), Path(args.config).resolve()}
+    if args.validation:
+        inputs.add(Path(args.validation).resolve())
     if Path(args.output).resolve() in inputs:
         raise ValueError('output must differ from the input checkpoint, config, and data')
     if args.log_file and Path(args.log_file).resolve() in inputs | {Path(args.output).resolve()}:
@@ -163,7 +172,12 @@ def train(args, *, mode='sft'):
         encode = lambda row: encode_pair(tokenizer, row, max_len)
     else:
         encode = lambda row: encode_conversation(tokenizer, row.get('messages'), max_len)
-    train_rows, val_rows = split_examples(read_examples(args.data), args.val_fraction)
+    if args.validation:
+        train_rows, val_rows = read_examples(args.data), read_examples(args.validation)
+        if set(map(prompt_key, train_rows)).intersection(map(prompt_key, val_rows)):
+            raise ValueError('training and validation prompts overlap')
+    else:
+        train_rows, val_rows = split_examples(read_examples(args.data), args.val_fraction)
     def prepare(rows):
         result = []
         for row in rows:
@@ -198,8 +212,11 @@ def train(args, *, mode='sft'):
                 'full_context_only': args.full_context_only,
                 'seed': args.seed, 'split': 'first_user_v1', 'val_fraction': args.val_fraction,
                 'data_sha256': sha256(args.data), 'pretrained_sha256': sha256(source), 'steps': 0}
+    if args.validation:
+        metadata.update(split='explicit', validation_sha256=sha256(args.validation), val_fraction=None)
     if mode == 'dpo':
         metadata['sft_sha256'] = metadata['pretrained_sha256']
+        metadata.update(lr_adamw=args.lr_adamw, warmup_steps=min(total, args.warmup_steps))
     def save(step):
         nonlocal saved_seconds, log_time
         before = time.monotonic()
@@ -225,7 +242,7 @@ def train(args, *, mode='sft'):
         if args.log_file:
             path = Path(args.log_file)
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open('a', encoding='utf-8') as handle:
+            with path.open('a', encoding='utf-8', newline='\n') as handle:
                 handle.write(json.dumps(record, allow_nan=False) + '\n')
                 handle.flush()
     def evaluate(step):
@@ -277,6 +294,8 @@ def train(args, *, mode='sft'):
         random.shuffle(shuffled)
         ordered.extend(shuffled)
     for step in range(1, total + 1):
+        if mode == 'dpo' and step <= metadata['warmup_steps']:
+            optimizer.param_groups[0]['lr'] = args.lr_adamw * step / metadata['warmup_steps']
         optimizer.zero_grad(set_to_none=True)
         group = ordered[(step-1)*samples_per_step:step*samples_per_step]
         group_tokens = sum(sum(label != -100 for label in item[1][1:]) for item in group) if mode == 'sft' else 0
@@ -327,18 +346,20 @@ def parser_for(mode):
     parser.add_argument('--micro-batch', type=int, default=1)
     # Smaller rates reduce disruption to pretrained weights during SFT.
     parser.add_argument('--lr-muon', type=float, default=0.005)
-    parser.add_argument('--lr-adamw', type=float, default=1e-4 if mode == 'sft' else 5e-7)
+    parser.add_argument('--lr-adamw', type=float, default=1e-4 if mode == 'sft' else 5e-6)
     parser.add_argument('--epochs', type=int, default=1)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--log-file')
     parser.add_argument('--log-every', type=int, default=10)
     parser.add_argument('--val-fraction', type=float, default=0.02)
+    parser.add_argument('--validation', help='explicit validation JSONL instead of hash split')
     parser.add_argument('--eval-every', type=int, default=0)
     parser.add_argument('--save-every', type=int, default=100)
     parser.add_argument('--precision', choices=['bf16'], default='bf16')
     parser.add_argument('--device', choices=['cuda', 'cpu'], default='cuda')
     if mode == 'dpo':
         parser.add_argument('--beta', type=float, default=0.1)
+        parser.add_argument('--warmup-steps', type=int, default=10)
     return parser
 
 
