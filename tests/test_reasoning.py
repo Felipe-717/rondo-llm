@@ -13,7 +13,7 @@ from rondo.chat import encode_conversation
 from rondo.data import TOKENIZER_REVISION
 from scripts import eval_stages, grpo, sft
 from scripts.acquire_spanish import clean_chat
-from scripts.build_reasoning_sft import generate
+from scripts.build_reasoning_sft import SUFFIX, generate
 from scripts.sample import sample_tokens
 
 
@@ -51,39 +51,53 @@ def test_answer_and_reward():
 def test_independent_arithmetic_and_splits():
     ops = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
     counts = {"train": 600, "validation": 80, "test": 80}
-    prompts = {r["prompt"] for r in sft.read_examples(eval_stages.PROMPTS)}
-    families, depths = {}, set()
+    prompts = {r["prompt"].removesuffix(SUFFIX) for r in sft.read_examples(eval_stages.PROMPTS)}
+    families, depths, suffixed = {}, set(), 0
     for split, row in generate(Tokenizer(), counts, 42):
         assert families.setdefault(row["family"], split) == split
         messages = row["messages"]
         prompt = messages[0]["content"]
+        suffixed += prompt.endswith(SUFFIX)
+        prompt = prompt.removesuffix(SUFFIX)
         assert prompt not in prompts
         prompts.add(prompt)
         assert len(encode_conversation(Tokenizer(), messages, 10000)[0]) <= 512
         *steps, final = messages[1]["content"].splitlines()
         depths.add(len(steps))
-        value = Decimal(re.search(r"\d+", prompt)[0])
-        expected = int(value)
-        for verb, amount in re.findall(r"(\w+) (\d+) ", prompt):
-            if verb in ("Salen", "Gasto", "Entrega", "Retiran", "Prestan", "Talan", "Adoptan"):
-                expected -= int(amount)
-            elif verb in ("Llegan", "Cobro", "Recibe", "Ingresan", "Entran", "Devuelven", "Plantan", "Rescatan"):
-                expected += int(amount)
-        if "socios" in prompt:
-            expected /= int(re.search(r"entre (\d+)", prompt)[1])
-        if "%" in prompt:
-            expected = expected * int(re.search(r"(\d+) %", prompt)[1]) / 100
-        if "mililitros" in prompt:
-            expected *= 1000
+        numbers = [int(n) for n in re.findall(r"\d+", prompt)]
+        if row["family"] == "calculo":
+            if "%" in prompt:
+                expected = Decimal(numbers[1]) * numbers[0] / 100
+            else:
+                expected = eval(prompt.removeprefix("Calcula ").rstrip(".").replace("×", "*").replace("÷", "/"))
+        else:
+            multiplied = row["family"] in ("producto", "vivero", "granja")
+            expected = numbers[0] * numbers[1] if multiplied else numbers[0]
+            for verb, amount in re.findall(r"(\w+) (\d+) ", prompt):
+                if verb in ("Salen", "Gasto", "Entrega", "Retiran", "Prestan", "Talan", "Adoptan", "rompen", "Venden"):
+                    expected -= int(amount)
+                elif verb in ("Llegan", "Cobro", "Recibe", "Ingresan", "Entran", "Devuelven", "Plantan",
+                              "Rescatan", "Siembran", "Compran"):
+                    expected += int(amount)
+            if "socios" in prompt:
+                expected /= int(re.search(r"entre (\d+)", prompt)[1])
+            if "%" in prompt:
+                expected = expected * int(re.search(r"(\d+) %", prompt)[1]) / 100
+            if "mililitros" in prompt:
+                expected *= 1000
         assert expected == row["answer"]
+        results = []
         for step in steps:
             left, op, right, equal, result = step.split()
-            assert Decimal(left) == value and equal == "="
-            value = ops[op](value, Decimal(right))
-            assert value == Decimal(result)
-        assert value == row["answer"] and final == f"Respuesta: {int(value)}"
+            # Operands come from the question (percent as a fraction, litres to ml) or earlier lines.
+            allowed = {*map(Decimal, numbers), *(Decimal(n) / 100 for n in numbers), Decimal(1000), *results}
+            assert equal == "=" and Decimal(left) in allowed and Decimal(right) in allowed
+            assert ops[op](Decimal(left), Decimal(right)) == Decimal(result)
+            results.append(Decimal(result))
+        assert results[-1] == row["answer"] and final == f"Respuesta: {row['answer']}"
     assert depths == set(range(1, 7))
-    assert set(families.values()) == set(counts)
+    assert set(families.values()) == set(counts) and "calculo" in families
+    assert 0.3 < suffixed / sum(counts.values()) < 0.7
 
 
 def test_gsm_filter():

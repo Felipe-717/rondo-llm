@@ -2,6 +2,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+import torch
 from torch import Tensor, nn
 
 FLA_VERSION = "0.5.2"
@@ -38,5 +39,12 @@ class FLAGDN(nn.Module):
     def forward(self, x: Tensor) -> Tensor:
         if x.ndim != 3 or x.shape[-1] != self.width:
             raise ValueError(f"expected [batch, time, {self.width}] input")
-        output, _, _ = self.layer(x, use_cache=False)
+        # FLA picks fused_recurrent (no backward) for eval inputs of <=64 tokens; GRPO
+        # needs gradients in eval mode. The layer's flag only selects the kernel.
+        training = self.layer.training
+        self.layer.training = training or torch.is_grad_enabled()
+        try:
+            output, _, _ = self.layer(x, use_cache=False)
+        finally:
+            self.layer.training = training
         return output

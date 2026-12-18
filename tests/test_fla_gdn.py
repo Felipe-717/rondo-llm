@@ -143,3 +143,14 @@ def test_fla_recurrence_carries_state_across_chunks():
     )
     torch.testing.assert_close(torch.cat((prefix, suffix), dim=1), full, rtol=2e-3, atol=3e-4)
     torch.testing.assert_close(streamed_state, full_state, rtol=2e-3, atol=3e-4)
+
+
+def test_short_eval_input_still_backpropagates():
+    # GRPO trains in eval mode; FLA would pick fused_recurrent (no backward) for <=64 tokens.
+    _require_fla_cuda()
+    mixer = FLAGDN(64, 2).cuda().eval()
+    x = torch.randn(2, 12, 64, device="cuda", requires_grad=True)
+    mixer(x).sum().backward()
+    assert x.grad is not None and torch.isfinite(x.grad).all() and not mixer.layer.training
+    with torch.no_grad():
+        assert mixer(x).shape == x.shape

@@ -66,14 +66,16 @@ PY
     if [[ -e "$RUN/$stage.pt" || -e "$RUN/$stage-log.jsonl" ]]; then
       echo "Existing output for $stage in $RUN" >&2; exit 1
     fi
-    common=(--config "$RUN/config.json" --seed "$SEED" --data "$REASONING/train.jsonl"
+    common=(--config "$RUN/config.json" --seed "$SEED"
       --validation "$REASONING/validation.jsonl" --output "$RUN/$stage.pt" --log-file "$RUN/$stage-log.jsonl")
     if [[ "$stage" == sft-reasoning ]]; then
-      python -m scripts.sft "${common[@]}" --pretrained "$RUN/sft.pt" --full-context-only \
+      # Replay general chat: traces alone raised chat NLL from 4.8 to 8.4 in the 21.8M pilot.
+      cat "$REASONING/train.jsonl" "$CHAT_DATA/sft.jsonl" > "$REASONING/sft-mix.jsonl"
+      python -m scripts.sft "${common[@]}" --data "$REASONING/sft-mix.jsonl" --pretrained "$RUN/sft.pt" --full-context-only \
         --micro-batch "${POST_BATCH:-1}" --accum-steps "${POST_ACCUM:-3}" --steps "${TRACE_STEPS:-500}" \
         --eval-every "${POST_EVAL:-100}" --save-every "${POST_SAVE:-300}" "$@"
     else
-      python -m scripts.grpo "${common[@]}" --sft "$RUN/sft-reasoning.pt" --steps "${GRPO_STEPS:-100}" \
+      python -m scripts.grpo "${common[@]}" --data "$REASONING/train.jsonl" --sft "$RUN/sft-reasoning.pt" --steps "${GRPO_STEPS:-100}" \
         --group-size "${GRPO_GROUP:-8}" --max-new-tokens "${GRPO_TOKENS:-128}" \
         --eval-every "${GRPO_EVAL:-50}" --val-groups "${GRPO_VAL:-4}" --save-every "${GRPO_SAVE:-50}" "$@"
     fi

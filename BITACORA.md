@@ -317,3 +317,23 @@ Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
 - **Verificación.** Suite en WSL: 274 pasan, 2 omitidas. Astra no pudo hacer commit por permisos de `.git`. No se entrenó ni se descargaron datos. Gasto en nube: USD 0.
 - **Limitaciones.** GRPO genera sin caché KV, una muestra a la vez: estimado de 25 a 100 min para 100 grupos en la 4090, sin medir. Las filas de `gsm-es` no traen el campo `answer` entero que GRPO necesita, así que por ahora GRPO usa solo las trazas sintéticas.
 - **Siguiente paso.** En el piloto de 21,8 M: barrer la tasa de DPO (5e-7, 2e-6, 5e-6) y probar SFT con trazas más GRPO, midiendo con `eval-stages` antes de usar la 4090.
+
+## 2026-12-17 (America/Bogota) - Piloto de post-entrenamiento en 21,8M y correcciones antes del pod
+
+Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
+
+- **Ronda 1 (medida, RTX 3050 local, checkpoint attnres de 21,8M de `runs/loop-modes`).** Cadena completa sin errores: SFT general 132 s (val 4,43), trazas 5 s, SFT con trazas 322 s (val 1,16 a 0,59), DPO con 5e-7, 2e-6 y 5e-6 (3 épocas sobre 230 pares, unos 210 s cada uno), GRPO de 40 pasos en 1.446 s y evaluación de 7 checkpoints en 1.305 s.
+  - **DPO.** La pérdida de entrenamiento bajó más con tasas mayores (0,680; 0,622; 0,545), pero en 26 pares de validación la precisión fue 0,54, 0,46 y 0,42. Es memorización o ruido, no una mejora. DPO sigue siendo opcional.
+  - **Exactitud.** Fue 0 en las 16 preguntas para todas las etapas.
+  - **Fallos encontrados.** (1) Las trazas usaban solo múltiplos de 10 y el modelo respondía «87 viajeros» como «870 - 160». (2) Faltaban expresiones del tipo «Calcula» y multiplicaciones. (3) Olvido: la NLL del chat general subió de 4,84 a 8,43 tras el SFT con trazas. (4) GRPO era muy lento al generar las respuestas una a una.
+- **Correcciones.**
+  - El generador usa números arbitrarios, productos, 30 % de expresiones directas con precedencia y la instrucción de formato en la mitad de las preguntas, que se excluye al comparar con la evaluación fija.
+  - `sft-reasoning` repasa también `sft.jsonl` general.
+  - GRPO genera las 8 respuestas en un solo lote.
+  - **Fallo nuevo detectado en la ronda 2 que habría roto GRPO en el pod.** FLA cambia a `fused_recurrent`, que no tiene backward, con entradas de 64 tokens o menos en modo eval, y GRPO entrena en modo eval. `rondo/fla_gdn.py` ahora fuerza `chunk` cuando hay gradientes. Prueba de GPU añadida.
+- **Ronda 2 (medida).** SFT con trazas y repaso 320 s (val 1,72 a 1,07, en un conjunto más difícil). GRPO 353 s, unas 4 veces más rápido, con más grupos con señal (zero_variance 0,1 a 0,5 frente a 0,4 a 0,8). Evaluación 565 s.
+  - **Olvido corregido.** La NLL del chat fue 4,819 frente a 4,835 del SFT, cuando antes subía a 8,43.
+  - **Repetición.** Con temperatura 0,8 bajó de 0,62 a 0,06–0,12, y las respuestas son cortas y con formato.
+  - **Exactitud.** Sigue en 0: el modelo de 21,8M no sabe aritmética. Valida la cadena, no la capacidad.
+- **Verificación.** Suite en WSL con GPU: 274 pasan, más la prueba nueva de FLA. Notebook regenerado. Nada descargado y gasto en nube USD 0.
+- **Siguiente paso.** En el pod, correr el pre de 196M y luego sft, reasoning-data, sft-reasoning, grpo y eval-stages. Dejar DPO como rama opcional.

@@ -14,7 +14,6 @@ from rondo.data import TOKENIZER_REVISION, load_local_tokenizer
 from rondo.inference import load_model_for_inference
 from rondo.optim import build_optimizer
 from scripts.eval_stages import extract_answer
-from scripts.sample import sample_tokens
 from scripts.sft import atomic_save, batch_response_logp, prompt_key, read_examples, sha256
 
 
@@ -37,6 +36,33 @@ def grpo_loss(current, old, reference, advantage, beta, clip):
     return (-objective + beta * kl).mean(), kl.detach().mean()
 
 
+@torch.no_grad()
+def rollouts(model, prefix, n, cap, temperature, stops, device, loops):
+    """Sample n continuations as one batch; each keeps its stop token and per-token logps."""
+    seqs = torch.tensor([prefix] * n, device=device)
+    kwargs = {"loops": loops, **({"last_only": True} if hasattr(model, "forward_features") else {})}
+    stop = torch.tensor(sorted(stops), device=device)
+    finished = torch.zeros(n, dtype=torch.bool, device=device)
+    tokens, logps = [], []
+    for _ in range(cap):
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=torch.device(device).type == "cuda"):
+            logits = model(seqs, **kwargs)[:, -1].float()
+        scores = torch.log_softmax(logits / temperature, dim=-1)
+        token = torch.multinomial(scores.exp(), 1)
+        tokens.append(token[:, 0])
+        logps.append(scores.gather(1, token)[:, 0])
+        seqs = torch.cat([seqs, token], dim=1)
+        finished |= torch.isin(token[:, 0], stop)
+        if finished.all():
+            break
+    logps = torch.stack(logps, 1)
+    out = []
+    for i, ids in enumerate(torch.stack(tokens, 1).tolist()):
+        end = next((j + 1 for j, t in enumerate(ids) if t in stops), len(ids))
+        out.append((ids[:end], logps[i, :end]))
+    return out
+
+
 def run_group(model, reference, tokenizer, row, config, args, optimizer=None):
     # Keep eval mode even with gradients so dropout cannot change the behavior policy.
     prefix = encode_prompt(tokenizer, row["messages"][:-1])
@@ -46,11 +72,7 @@ def run_group(model, reference, tokenizer, row, config, args, optimizer=None):
     stops = {IM_END, tokenizer.eos_token_id}
     samples, scores, correct, lengths = [], [], [], []
     loops = config["loops"]
-    for _ in range(args.group_size):
-        old = []
-        ids = sample_tokens(model, prefix, config["context_length"], cap, args.temperature,
-                            config["vocab_size"], stops, args.device, loops=loops,
-                            include_stop=True, logps=old)
+    for ids, old in rollouts(model, prefix, args.group_size, cap, args.temperature, stops, args.device, loops):
         truncated = ids[-1] not in stops
         content = ids if truncated else ids[:-1]
         text = tokenizer.decode(content)
@@ -58,7 +80,7 @@ def run_group(model, reference, tokenizer, row, config, args, optimizer=None):
         correct.append(extract_answer(text)[0] == row["answer"])
         lengths.append(len(content))
         encoded = (prefix + ids, [-100] * len(prefix) + ids)
-        samples.append((encoded, torch.stack(old)))
+        samples.append((encoded, old))
     rewards = torch.tensor(scores, device=args.device)
     adv = advantages(rewards)
     flat = max(scores) == min(scores)
