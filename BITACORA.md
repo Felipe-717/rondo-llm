@@ -504,3 +504,23 @@ Entrada escrita por Claude (Opus 5.5); Luna no estaba disponible.
   - Correr `bench` sobre `sft.pt`.
   - Revisar `orca-review.md`.
   - Decidir si el post-entrenamiento de razonamiento vale la pena a esta escala o si conviene un modelo más grande o más tokens.
+
+## 2026-12-19 (America/Bogota) - Comparación de respuestas y publicación del repositorio
+
+Entrada escrita por Claude (Opus 5.5); Luna no estaba disponible.
+
+- **Comparación con la ejecución anterior (medida, RTX 3050 local, inferencia corta).**
+  - Haiku repitió las 12 preguntas sencillas con los mismos parámetros que en la ejecución anterior.
+  - Con el SFT nuevo, la repetición bajó de 11 a 7 de 12 a temperatura 0, y los errores factuales de 4 a 2. Responde «The capital of France is Paris.».
+  - DPO y GRPO responden preguntas de texto con cifras y formato de cálculo.
+  - Con 5 preguntas más complejas, ninguno de los dos SFT responde bien.
+  - Detalle: `docs/results/preguntas_sencillas.md` y `docs/results/preguntas_complejas.md`.
+- **Loss del post-entrenamiento (medida).**
+  - SFT: la validación sube de 2,63 a 2,75 en la fase estable y baja a 2,51 en la caída.
+  - DPO: sobreajusta; mínimo de 0,64 en el paso 300 y final en 0,77.
+- **Publicación.**
+  - README nuevo con 6 gráficas en `docs/img`, hallazgos y licencia MIT.
+  - Se reescribió el historial con `git filter-repo`: sin líneas de coautor, correo noreply de GitHub y sin rutas locales.
+  - Se hizo force push y el repositorio pasó a público. El historial anterior quedó en `runs/backup-antes-de-publicar.bundle`, solo en la PC.
+- **Verificación.** Suite en WSL: 303 pruebas pasaron. Falló 1, que necesita el tokenizer en caché (`HF_HOME`).
+- **Siguiente paso (propuesta).** Correr `bench` sobre `sft.pt` y probar DPO guardando el mejor checkpoint.
