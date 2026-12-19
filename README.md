@@ -175,3 +175,7 @@ Las pruebas locales se corren con `python -m pytest tests -q`. Las pruebas de ke
 - La comparación entre ejecuciones mezcla varios cambios: más tokens, otra mezcla de datos y otro código de entrenamiento.
 - Los pesos no se publican en este repositorio.
 - Los datos de entrenamiento vienen de datasets públicos de Hugging Face y no se filtraron por licencia. Revisa sus términos antes de cualquier uso.
+
+## Licencia
+
+El código se publica bajo la licencia [MIT](LICENSE). Cualquiera puede usarlo, modificarlo y redistribuirlo, incluso con fines comerciales, siempre que conserve el aviso de copyright. Los datasets mantienen sus propias licencias.
