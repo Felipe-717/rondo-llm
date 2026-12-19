@@ -393,3 +393,16 @@ Entrada escrita por Claude (Opus 5.5).
   - El entero final se acepta solo si la traza lo calcula (`= N`). No hay clave independiente: hay que revisar 50 filas a mano en el pod.
 - **Corrección de Claude.** El pool de GRPO limita GSM8K y Orca a `GRPO_STEPS / 4` filas cada uno. Sin tope, la baraja uniforme de 27.100 preguntas eligió 0 sintéticas en 100 grupos, y las sintéticas son las que dan señal a 196M.
 - **Verificación.** Suite en WSL: 302 pasan, 2 omitidas. Nada descargado y USD 0.
+
+## 2026-12-18 (America/Bogota) - Orquestador del pod en un solo tmux
+
+Entrada escrita por Claude (Opus 5.5).
+
+- `scripts/pod_en.sh` encadena setup, una prueba de humo y la corrida completa de 1B en inglés.
+  - La prueba de humo busca el microlote (OOM salta al siguiente) y proyecta las horas desde los tok/s medidos.
+  - Hay un tope de horas y de disco antes de la corrida completa.
+  - Cada etapa tiene log y marca `.done`, así que se puede reanudar.
+  - Al final genera `orca-review.md` con 50 filas y un export.
+- `scripts/pod_en_tmux.sh` abre la sesión `rondo`, con la salida en vivo y la GPU, el disco y la RAM.
+- **Error encontrado por la prueba nueva:** con `all`, el `TARGET` de 4M de la prueba de humo pasaba a la corrida completa. Ahora se usa `FULL_TARGET`.
+- **Verificación.** `tests/test_pod_en.py` con una receta falsa (sondeo con OOM, salto de etapas hechas, reanudación del entrenamiento, rechazo por horas). Nada se ejecutó en GPU real; la prueba de humo del pod es la primera ejecución con datos reales.

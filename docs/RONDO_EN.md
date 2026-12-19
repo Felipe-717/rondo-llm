@@ -7,6 +7,44 @@ Los SHA y las columnas están en [acquire_spanish.py](../scripts/acquire_spanish
 Los objetivos siguen [el informe](DATOS_INGLES.md) con dos ajustes de Felipe.
 Se admite un intercambio completo y el margen mínimo de preferencias es 1.
 
+## Ejecución completa en el pod, en un solo tmux
+
+Pod: Secure Cloud, 1 RTX 4090, plantilla PyTorch con CUDA 12.8 o superior,
+60 GB de disco de contenedor y sin volumen. Todo queda en `/workspace/rondo-en`
+y se pierde al terminar el pod, así que hay que bajar el export antes.
+
+```bash
+git clone https://github.com/Felipe-717/rondo-llm.git && cd rondo-llm
+bash scripts/pod_en_tmux.sh        # instala tmux si falta y arranca "all"
+tmux attach -t rondo               # ver logs; salir sin detener: Ctrl-b d
+```
+
+- **Paneles.** El izquierdo muestra la salida en vivo y el derecho la GPU, el
+  disco, la RAM y los últimos logs. El log completo está en `logs/session.log`
+  y cada etapa tiene su log en `logs/<fase>-<etapa>.log`.
+- **Fases de `all`.**
+  1. `setup` y `verify` (entorno CUDA y pruebas FLA).
+  2. **Prueba de humo** (20 a 40 min, estimación): unos 12 MB por fuente; busca
+     el mayor microlote que cabe (32, 16, 8, 4, con 64 ventanas por paso);
+     preentrena 4M tokens y pasa por SFT, trazas, GRPO, DPO y benchmarks
+     reducidos.
+  3. Escribe `smoke-summary.txt` con tok/s, horas proyectadas para 1B, disco
+     libre y aceptación de cada filtro.
+  4. Se detiene si la proyección supera `MAX_HOURS` (30) o si quedan menos de
+     `MIN_FREE_GB` (40) libres.
+  5. **Corrida completa:** 1B tokens (`FULL_TARGET`), evaluación, benchmarks del
+     modelo base, post-entrenamiento completo, benchmarks de GRPO y
+     `rondo-en-export.tar`.
+- **Reanudar.** Si algo falla, el script se detiene en esa etapa. Para reanudar,
+  corre `bash scripts/pod_en.sh full` dentro del tmux (o `all`): las etapas con
+  marca `.done` se saltan y el preentrenamiento sigue desde su checkpoint, que se
+  guarda cada ~10 %.
+- **Orca.** `orca-review.md` contiene 50 filas para revisar a mano el entero
+  extraído. La revisión no detiene la corrida.
+- **Antes de detener el pod.** Bajar el export (`scp -P <puerto>
+  root@<host>:/workspace/rondo-en/rondo-en-export.tar .`). Durante el
+  preentrenamiento conviene bajar `full/run/pretrain.pt` cada tantas horas.
+
 ## Preentrenamiento
 
 Partir de rutas nuevas. Cada etapa sin `--download` muestra el plan de adquisición.
