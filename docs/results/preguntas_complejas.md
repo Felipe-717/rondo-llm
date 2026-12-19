@@ -1,6 +1,6 @@
 # Cinco preguntas más complejas: SFT anterior vs SFT nuevo
 
-Modo chat, hasta 160 tokens nuevos, top-k 40, semilla 1. Anterior: corrida de 675M tokens. Nuevo: corrida inglesa de 936M tokens.
+Modo chat, hasta 160 tokens nuevos, top-k 40, semilla 1. Anterior: ejecución de 675M tokens. Nuevo: ejecución inglesa de 936M tokens.
 
 ## Temperatura 0
 

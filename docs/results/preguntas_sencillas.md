@@ -2,12 +2,12 @@
 
 ## Parámetros
 
-- Preguntas: las 12 de abajo, las mismas que se usaron con el modelo anterior. Top-k 40 en todas las corridas. Penalización de repetición 1.0 (valor por defecto de `scripts/sample.py`).
-- Semilla: 1 en todas las corridas, salvo BASE a temperatura 0, que en el modelo anterior usó semilla 0. A temperatura 0 la semilla no altera la salida.
+- Preguntas: las 12 de abajo, las mismas que se usaron con el modelo anterior. Top-k 40 en todas las ejecuciones. Penalización de repetición 1.0 (valor por defecto de `scripts/sample.py`).
+- Semilla: 1 en todas las ejecuciones, salvo BASE a temperatura 0, que en el modelo anterior usó semilla 0. A temperatura 0 la semilla no altera la salida.
 - Tokens máximos nuevos: BASE a temperatura 0 = 60; BASE a temperatura 0.8 = 70; SFT, DPO y GRPO = 70. Se dedujeron de la longitud de `tokens` en los logs antiguos: todas las respuestas de BASE alcanzan el tope, y en SFT y DPO diez u once de doce alcanzan 70 (las demás terminan antes con token de parada).
 - Modo chat: SFT, DPO y GRPO con `--chat`; BASE como continuación de texto sin `--chat`.
-- Modelo anterior: 196M parámetros, 675M tokens. Modelo nuevo: otra corrida, 936M tokens (pre + SFT + SFT con trazas + DPO + GRPO). Configuración nueva: ancho 1024, 3 pasadas (loops), contexto 512, vocabulario 49.152.
-- Columnas: ANTERIOR = corrida de 675M tokens. NUEVA = corrida inglesa de 936M tokens. GRPO nuevo aparece solo como columna extra; no tiene equivalente antiguo.
+- Modelo anterior: 196M parámetros, 675M tokens. Modelo nuevo: otra ejecución, 936M tokens (pre + SFT + SFT con trazas + DPO + GRPO). Configuración nueva: ancho 1024, 3 pasadas (loops), contexto 512, vocabulario 49.152.
+- Columnas: ANTERIOR = ejecución de 675M tokens. NUEVA = ejecución inglesa de 936M tokens. GRPO nuevo aparece solo como columna extra; no tiene equivalente antiguo.
 
 ## Respuestas por pregunta
 
