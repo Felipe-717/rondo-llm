@@ -187,7 +187,7 @@ def main():
             raise RuntimeError("token counts differ from the preflight")
     elif result["stop_reason"] != "run_cap":
         raise RuntimeError("training stopped before the planned horizon")
-    print(json.dumps(result, allow_nan=False))
+    print(json.dumps(result, allow_nan=False, default=float))  # the mix report holds Fractions
 
 
 if __name__ == "__main__":

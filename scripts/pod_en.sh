@@ -9,6 +9,9 @@ cd "$(dirname "$0")/.."
 export PROFILE=en SEED=${SEED:-0} VARIANT=${VARIANT:-x3} PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export CONFIG=${CONFIG:-configs/rondo-es-196m.json}
+# RunPod's interactive shells set HF_HOME=/workspace/.cache/huggingface, SSH commands do not:
+# pin one cache so the tokenizer and benchmark sets are found from any shell.
+export HF_HOME=${POD_HF_HOME:-/root/.cache/huggingface}
 ROOT=${ROOT:-/workspace/rondo-en}
 LOGS=$ROOT/logs
 WINDOWS=${WINDOWS:-64}          # 512-token windows per optimizer step, as in the first 4090 run
