@@ -337,3 +337,22 @@ Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
   - **Exactitud.** Sigue en 0: el modelo de 21,8M no sabe aritmética. Valida la cadena, no la capacidad.
 - **Verificación.** Suite en WSL con GPU: 274 pasan, más la prueba nueva de FLA. Notebook regenerado. Nada descargado y gasto en nube USD 0.
 - **Siguiente paso.** En el pod, correr el pre de 196M y luego sft, reasoning-data, sft-reasoning, grpo y eval-stages. Dejar DPO como rama opcional.
+
+## 2026-12-18 (America/Bogota) - Datasets en inglés para pre, post y benchmarks
+
+Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
+
+- **Contexto.** Felipe evalúa pasar la corrida de 1B tokens al inglés, porque los benchmarks estándar están en inglés. Se delegó la búsqueda a Astra 6.3 medium. El informe está en [DATOS_INGLES](docs/DATOS_INGLES.md); Claude lo revisó.
+- **Propuesta (sin medir).**
+  - **Pre de 1B tokens:** FineWeb-Edu dedup de smollm-corpus 45 %, DCLM 25 %, Cosmopedia v2 15 %, Wikipedia en inglés 10 % y FineMath 4+ 5 %. Se apoya en SmolLM2 (tabla 1: FineWeb-Edu favorece ARC y MMLU, DCLM favorece HellaSwag).
+  - **SFT:** 8.000 chats de smol-smoltalk y everyday-conversations.
+  - **DPO:** 2.000 pares de UltraFeedback con margen de puntuación de 2 o más.
+  - **Trazas y GRPO:** GSM8K train más el generador traducido al inglés.
+  - **Benchmarks:** 10 tareas en submuestras, con unos 24 min estimados para dos checkpoints.
+- **Datos citados.** La corrida anterior usó 506M tokens de FineWeb-Edu y 169M de Cosmopedia, a 23.770 tok/s. Referencias publicadas: Pythia-160M tiene HellaSwag 29,9 y PIQA 62,0; SmolLM2-135M, HellaSwag 42,1.
+- **Riesgos.**
+  - En muestras de 5 filas, pocos chats de smol-smoltalk caben en 512 tokens con dos intercambios.
+  - Ninguno de los 3 pares de UltraFeedback que cabían tenía margen de 2 o más.
+  - Las tasas reales de aceptación se medirán en el pod.
+- **Sin cambios de código.** Se listan 7 áreas por tocar. Nada descargado y gasto en nube USD 0.
+- **Siguiente paso.** Que Felipe decida inglés o español para el 1B. Si es inglés, implementar el perfil inglés.
