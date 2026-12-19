@@ -119,6 +119,11 @@ def train(args):
         inputs.add(args.policy.resolve())
     if args.output.resolve() in inputs or args.log_file.resolve() in inputs | {args.output.resolve()}:
         raise ValueError("input, output and log paths must be distinct")
+    train_rows, validation = read_examples(args.data), read_examples(args.validation)
+    if any(type(row.get("answer")) is not int for row in train_rows):
+        raise ValueError("every training prompt needs an integer answer")
+    if set(map(prompt_key, train_rows)).intersection(map(prompt_key, validation)):
+        raise ValueError("training and validation prompts overlap")
     if torch.load(args.sft, map_location="cpu", weights_only=True).get("format") != "rondo-sft-1":
         raise ValueError("reference must be a reasoning SFT checkpoint")
     torch.manual_seed(args.seed)
@@ -128,9 +133,6 @@ def train(args):
     model = load_model_for_inference(args.policy, args.config, args.device) if args.policy else copy.deepcopy(reference)
     reference.requires_grad_(False)
     optimizer = build_optimizer(model, muon_lr=args.lr_muon, adamw_lr=args.lr_adamw)
-    train_rows, validation = read_examples(args.data), read_examples(args.validation)
-    if set(map(prompt_key, train_rows)).intersection(map(prompt_key, validation)):
-        raise ValueError("training and validation prompts overlap")
     random.Random(args.seed).shuffle(train_rows)
     metadata = {"config": config, "tokenizer_revision": TOKENIZER_REVISION, "seed": args.seed,
                 "sft_sha256": sha256(args.sft), "data_sha256": sha256(args.data),

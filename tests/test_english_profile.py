@@ -1,5 +1,6 @@
 from collections import Counter
 from decimal import Decimal
+import json
 import operator
 import os
 import shutil
@@ -40,13 +41,48 @@ def test_recipe_defaults_and_replay(tmp_path):
     assert "--profile en" in recipe("prepare")
     assert "--max-examples 8000" in recipe("sft-data")
     assert "--margin 1" in recipe("dpo-data")
+    assert "orca-en.jsonl --max-rows 200035 --max-examples 25000 --holdout 500" in recipe("orca-en")
+    with pytest.raises(subprocess.CalledProcessError):
+        recipe("orca-en", "es")
     assert "--lang en" in recipe("eval-stages")
     assert "scripts.eval_english" in recipe("bench")
     for name in ("train", "validation", "sft", "gsm-en", "gsm-en.validation", "test"):
         (tmp_path / (name + ".jsonl")).write_text(name + "\n", encoding="utf-8", newline="\n")
-    assert "sft-mix.jsonl" in recipe("sft-reasoning")
+    command = recipe("sft-reasoning")
+    assert "sft-mix.jsonl" in command and "--verify-chat orca-en" not in command
     assert (tmp_path / "sft-mix.jsonl").read_text().splitlines() == ["train", "sft", "gsm-en"]
     assert (tmp_path / "sft-validation.jsonl").read_text().splitlines() == ["validation", "gsm-en.validation"]
+    for name in ("orca-en", "orca-en.validation"):
+        (tmp_path / (name + ".jsonl")).write_text(name + "\n", encoding="utf-8", newline="\n")
+    command = recipe("sft-reasoning")
+    assert "--verify-chat orca-en" in command and "--steps 12333" in command
+    assert (tmp_path / "sft-mix.jsonl").read_text().splitlines() == ["train", "sft", "gsm-en", "orca-en"]
+    assert (tmp_path / "sft-validation.jsonl").read_text().splitlines() == [
+        "validation", "gsm-en.validation", "orca-en.validation"]
+    for i, name in enumerate(("grpo", "gsm-en", "orca-en")):
+        rows = [dict(messages=chat(f"{name} {j}", str(i)), answer=i) for j in range(3)]
+        (tmp_path / (name + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in rows),
+                                                   encoding="utf-8", newline="\n")
+    command = recipe("grpo", GRPO_STEPS="4")
+    assert "grpo-validation.jsonl" in command and "grpo-mix.jsonl" in command
+    pool = sft.read_examples(tmp_path / "grpo-mix.jsonl")
+    # All synthetic rows, real sources capped at GRPO_STEPS / 4 each.
+    assert [r["answer"] for r in pool] == [0, 0, 0, 1, 2]
+    assert all(type(r["answer"]) is int for r in pool)
+    (tmp_path / "orca-en.jsonl").unlink()
+    (tmp_path / "gsm-en.jsonl").unlink()
+    recipe("grpo")
+    assert sft.read_examples(tmp_path / "grpo-mix.jsonl") == pool[:3]
+
+
+def test_grpo_checks_answers_before_sampling(tmp_path):
+    args = grpo.parser().parse_args([
+        "--config", "config", "--sft", "sft", "--output", "output", "--log-file", "log",
+        "--data", str(tmp_path / "pool"), "--validation", str(tmp_path / "val"), "--steps", "1"])
+    args.data.write_text('{"answer": 1}\n{"answer": "2"}\n', encoding="utf-8", newline="\n")
+    args.validation.write_text('{"answer": 3}\n', encoding="utf-8", newline="\n")
+    with pytest.raises(ValueError, match="integer answer"):
+        grpo.train(args)
 
 
 def test_parquet_train_only_and_parent_column(monkeypatch):
@@ -138,13 +174,42 @@ def test_margin_and_complete_branches():
     assert not list(acq.clean_chat(rows, "dpo-en", Tokenizer(), 512, Counter(), margin=2))
 
 
-@pytest.mark.parametrize("stage", ["sft-en", "dpo-en", "gsm-en"])
+@pytest.mark.parametrize("solution, expected", [
+    ("Result = 45\nSo, the result Yoongi got is 45.", 45),
+    ("186 + 618 = 804\nThe sum is 804.", 804),
+    ("If Jungkook is in 5th place, then 4 people crossed the finish line faster than him.", None),
+    ("x = 450\nThe answer is 45.", None),
+    ("x = 45.5\nThe answer is 45.", None),
+    ("x = 2\nDividing by 2 gives 0.5.", None),
+    ("x = 3\nThe result is 3/4.", None),
+    ("x = 3 / 4\nThe result is 3.", None),
+    ("x = -1,000\nThe result is -1,000.", -1000),
+])
+def test_orca_answer(solution, expected):
+    assert acq.orca_answer(solution) == expected
+
+
+def test_orca_chat_limit_and_panel():
+    panel = sft.read_examples(eval_stages.PROMPTS_EN)[0]["prompt"].removesuffix(eval_stages.SUFFIX_EN)
+    solution = "Result = 45\nThe result is 45."
+    size = len(encode_conversation(Tokenizer(), chat("Q", solution + "\nAnswer: 45"), 999)[0])
+    question = "Q" * (401 - size)
+    rows = [dict(question=q, answer=solution) for q in (panel, question + "Q", question)]
+    stats = Counter()
+    assert list(acq.clean_chat(rows, "orca-en", Tokenizer(), 512, stats)) == [
+        dict(messages=chat(question, solution + "\nAnswer: 45"), answer=45)]
+    assert stats == dict(scanned=3, duplicate=1, over_context=1)
+
+
+@pytest.mark.parametrize("stage", ["sft-en", "dpo-en", "gsm-en", "orca-en"])
 def test_acquire_train_and_holdout(monkeypatch, tmp_path, stage):
     def fake(source):
         for i in range(20):
             q = f"{source} {i}"
             if source == "gsm-en":
                 yield dict(question=q, answer="Subtract <<3-4=-1>>one.\n#### -1,000")
+            elif source == "orca-en":
+                yield dict(question=q, answer="Result = 45\nThe result is 45.")
             elif source == "dpo-en":
                 yield dict(chosen=chat(q, "yes"), rejected=chat(q, "no"), score_chosen=4, score_rejected=3)
             else:
@@ -153,6 +218,10 @@ def test_acquire_train_and_holdout(monkeypatch, tmp_path, stage):
     monkeypatch.setattr(acq, "parquet_rows", fake)
     monkeypatch.setattr(acq, "training_tokenizer", Tokenizer)
     path = tmp_path / "out.jsonl"
+    if stage == "orca-en":
+        for i, name in enumerate(("sft", "sft.validation", "gsm-en", "gsm-en.validation")):
+            sibling = dict(messages=chat(f"orca-en {i}", "prior"))
+            (tmp_path / (name + ".jsonl")).write_text(json.dumps(sibling) + "\n", encoding="utf-8", newline="\n")
     monkeypatch.setattr(sys, "argv", ["acquire", stage, "--max-examples", "10", "--max-rows", "20",
                                      "--holdout", "5", "--output", str(path), "--download"])
     acq.main()
@@ -163,6 +232,9 @@ def test_acquire_train_and_holdout(monkeypatch, tmp_path, stage):
     train, validation = map(sft.read_examples, (path, val))
     assert (len(train), len(validation)) == (10, 5)
     assert not set(map(sft.prompt_key, train)).intersection(map(sft.prompt_key, validation))
+    if stage == "orca-en":
+        assert all(r["answer"] == 45 for r in train + validation)
+        assert not {f"orca-en {i}" for i in range(4)}.intersection(map(sft.prompt_key, train + validation))
     if stage == "sft-en":
         assert sum(sft.prompt_key(r).startswith("everyday") for r in train) == 2
     if stage == "gsm-en":

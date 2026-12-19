@@ -1,0 +1,65 @@
+# Trazas destiladas para Rondo
+
+## Recomendación
+
+- Empezar con **Orca-Math**, hasta 25.000 ejemplos válidos de aritmética escolar (propuesta).
+- Añadir hasta 10.000 de **MetaMathQA** y hasta 5.000 de **NuminaMath-CoT**, solo tras verificar solución, procedencia y longitud (propuesta).
+- Conservar GSM8K train como referencia supervisada y mezclar el generador sintético existente, sin asumir que sus salidas son correctas.
+- Para GRPO usar preguntas validadas de Orca-Math y GSM8K train, separadas de las usadas en evaluación; objetivo 20.000 y 5.000 respectivamente (propuesta, disponibilidad no verificada).
+- Medir con el tokenizador real: pregunta, plantilla y respuesta juntas por debajo de 400 tokens; nunca truncar una solución para hacerla caber.
+- No incorporar R1/QwQ largos tal cual; preferir ejemplos cortos de origen y evaluar resúmenes verificados como experimento separado.
+- Las cantidades son presupuestos iniciales, no una afirmación sobre el rendimiento ni sobre el número de ejemplos que pasará los filtros.
+
+## Alcance y método
+
+Consulta de API de metadatos y viewer de Hugging Face, sin descarga de datasets completos. Los SHA son la revisión `main` devuelta por la API al consultar; las licencias son metadatos declarados, no una revisión legal. Para cada repo, la ficha y la API se obtienen anteponiendo `https://huggingface.co/datasets/` y `https://huggingface.co/api/datasets/` al ID, respectivamente. Los conteos de la tabla son del split inspeccionado, no necesariamente del dataset completo. Las columnas indicadas son las observadas y pueden no describir todos los splits.
+
+Longitud: se inspeccionaron las primeras 5 filas del viewer cuando estuvo disponible. Los números marcados con ≈ son **estimaciones muy groseras** de longitud del texto serializado en caracteres dividido por 4; no son tokens SmolLM, incluyen pregunta o envoltura en campos de conversación y no representan una muestra aleatoria. Las fórmulas, código y LaTeX pueden cambiar mucho la relación. No sirven para certificar el umbral ni estimar proporciones válidas. Para reproducir la muestra: `https://datasets-server.huggingface.co/rows?dataset=ID&config=CONFIG&split=SPLIT&offset=0&length=5`; configuración y split se indican abajo. Las cifras proceden de esa URL parametrizada y los metadatos de las APIs indicadas.
+
+## Inventario
+
+En la columna final, «posible» significa que algunas respuestas podrían convertirse a entero, no que se haya comprobado su corrección ni su frecuencia. NV significa no verificado. Las longitudes son estimaciones, no mediciones de tokens.
+
+| Dataset y SHA API | Licencia | Profesor, dominio, split y filas | Columnas y respuesta entera | Longitud estimada de muestra |
+|---|---|---|---|---|
+| [OpenThoughts-114k](https://huggingface.co/datasets/open-thoughts/OpenThoughts-114k) `bd093c3994fd54d2390985b66988ddf282a55eb6` | Apache-2.0 | R1 según [proyecto](https://github.com/open-thoughts/open-thoughts); matemáticas/código, default/train 113.957 | system, conversations; entero posible | conversaciones ≈4.100–11.400 |
+| [OpenThoughts3](https://huggingface.co/datasets/open-thoughts/OpenThoughts3-1.2M) `61bcf9d4eb38b30295efc2021227a63cc5bb34c8` | Apache-2.0 | QwQ-32B, matemáticas/código/ciencia, default/train 1.200.000; [autores](https://www.open-thoughts.ai/blog/ot3) | difficulty, source, domain, conversations; entero posible | conversaciones ≈11.400–18.000 |
+| [Bespoke-Stratos](https://huggingface.co/datasets/bespokelabs/Bespoke-Stratos-17k) `9e9adba943911a9fc44dffcb30aaa18dc96ae6df` | Apache-2.0 | R1 y otros, procedencia por fila NV; matemática/general, default/train 16.710 | system, conversations; entero posible | conversaciones ≈1.300–14.100 |
+| [s1K-1.1](https://huggingface.co/datasets/simplescaling/s1K-1.1) `96c411f1fe4c49d20f0e2a1565f61e1a28b0b84d` | MIT | Gemini y DeepSeek, según nombres de campos y ficha; competición, default/train 1.000 | question, solution, gemini/deepseek thinking trajectory, attempt, grades; entero solo en parte | trayectoria Gemini ≈730–2.900 |
+| [LIMO](https://huggingface.co/datasets/GAIR/LIMO) `b60f4462da9d927930b9c9bd43399cf875564416` | Apache-2.0 | razonamiento matemático de competición; profesor y tamaño NV | esquema, entero y muestra NV: viewer no devolvió filas | NV |
+| [NuminaMath-CoT](https://huggingface.co/datasets/project-numina/NuminaMath-CoT) `9d8d210c9f6a36c8f3cd84045668c9b7800ef517` | Apache-2.0 | mezcla matemática escolar y competición, default/train 859.494; maestro y procedencia de cada solución NV | source, problem, solution, messages; entero posible | solution ≈84–396 |
+| [NuminaMath-TIR](https://huggingface.co/datasets/project-numina/NuminaMath-TIR) `77a91d7b7a1a98ac4b1beb7d86c09d156b935dcd` | Apache-2.0 | matemáticas con herramientas, default/train 72.441; maestro NV | problem, solution, messages; entero posible, código de herramienta exige ejecución | solution ≈220–1.640 |
+| [OpenR1-Math-220k](https://huggingface.co/datasets/open-r1/OpenR1-Math-220k) `e4e141ec9dea9f8326f4d347be56105859b2bd68` | Apache-2.0 | R1, matemáticas, default/train 93.733 | problem, solution, answer, generations, correctness y otros; answer no siempre entero | messages ≈1.100–13.000 |
+| [OpenMathReasoning](https://huggingface.co/datasets/nvidia/OpenMathReasoning) `d3d08664755704f422af97d43a7ff0ded4bd95df` | CC-BY-4.0 | R1 y otros según generation_model; competición, default/cot 3.201.061 | problem, expected_answer, generated_solution, generation_model, source; entero solo parcial | solución ≈1.100–15.000 |
+| [Light-R1](https://huggingface.co/datasets/qihoo360/Light-R1-SFTData) `f939e79f82f0c7c14cbb871ee0b75f8f7226ad73` | Apache-2.0 | razonamiento matemático, default/train 79.439; maestro NV | conversations; entero posible | conversación ≈1.100–9.600 |
+| [AM-DeepSeek-R1-0528-Distilled](https://huggingface.co/datasets/a-m-team/AM-DeepSeek-R1-0528-Distilled) `8d94d36259328de72f619f2d42ea3fd13098d007` | no declarada en cardData | R1-0528 según ficha; general/matemáticas, default/train 110.526 | system, conversations; entero posible | conversación ≈1.000–1.900 |
+| [Mixture-of-Thoughts](https://huggingface.co/datasets/open-r1/Mixture-of-Thoughts) `e55fa28006c0d0ec60fb3547520f775dd42d02cd` | no declarada en cardData | mezcla de razonamiento, fuentes múltiples; all/train 349.317; maestros por fuente NV | messages, num_tokens, source; entero posible | messages ≈1.400–22.200 |
+| [MetaMathQA](https://huggingface.co/datasets/meta-math/MetaMathQA) `aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18` | MIT | matemática escolar y competición, default/train 395.000; maestro exacto NV | query, response, type, original_question; entero posible | response ≈33–183 |
+| [Orca-Math](https://huggingface.co/datasets/microsoft/orca-math-word-problems-200k) `29255d1770cc4eac66e5e7fa378cba542c026350` | MIT | Azure GPT-4-Turbo según [ficha](https://huggingface.co/datasets/microsoft/orca-math-word-problems-200k/blob/8a21ed86d46af59dc34def9ecffcc2db8054d906/README.md); escolar, default/train 200.035 | question, answer; answer es texto con solución, extracción y verificación necesarias | answer ≈21–203 |
+| [GSM8K-aug](https://huggingface.co/datasets/whynlp/gsm8k-aug) `62440e946e84a628b900b1777447cb06e31cad94` | no declarada en cardData | escolar, default/train 385.620; maestro NV | question, steps, answer; campo answer, comprobar entero | steps serializados ≈4–21; estructura y significado exactos NV |
+| [smoltalk2](https://huggingface.co/datasets/HuggingFaceTB/smoltalk2) `fc6cc2103c066455aade5d7fbb346039ae36ca5e` | no declarada en cardData | subset Mid/Llama_Nemotron_Post_Training_Dataset_reasoning_r1, 3.644.790; R1 según nombre, dominios mixtos | messages, source; entero posible | messages ≈1.900–10.100 |
+
+SYNTHETIC-1: no identifiqué con certeza el repositorio solicitado; una coincidencia con un nombre parecido no demuestra identidad. SHA, profesor, licencia, filas y muestra NV. TinyGSM: el resultado `tinyBenchmarks/tinyGSM8k` encontrado es un benchmark distinto, no se debe confundir con el dataset sintético del paper; disponibilidad y SHA del dataset original NV. La búsqueda por nombre Fable y Astra devolvió coincidencias de texto irrelevantes; **no encontré datasets públicos verificables atribuidos a esos modelos**. Esto no demuestra que no existan.
+
+Como referencia de salidas comerciales adicionales, [s1K-1.1](https://huggingface.co/datasets/simplescaling/s1K-1.1) contiene columnas Gemini. Un [repositorio comunitario](https://huggingface.co/datasets/Avtrkrb/combined-reasoning-opus-4.6-opus-4.7-kimi-k2.5-kimi-k2.6-glm-5.1) declara mezclas de Claude, GPT y Gemini, pero no se verificó independientemente su procedencia, revisión ni filas. No se comprobó un conjunto específico fiable para cada versión GPT-4o, o1, o3 o GPT-5. No atribuir la cadena privada real de razonamiento a una explicación generada visible.
+
+## Evidencia y límites
+
+- [TinyGSM](https://arxiv.org/abs/2312.09241) informa 81,5 % en GSM8K con un generador y un verificador de 1,3B cada uno. No es un resultado de un solo modelo de 196M; no se verificó aquí una cifra concreta para 125M.
+- [Li et al.](https://aclanthology.org/2025.findings-acl.1301.pdf) observan que modelos de hasta 3B no siempre se benefician de cadenas largas; en su tabla el estudiante Qwen2.5-0.5B obtiene 16,9 con profesor grande y 20,4 con pequeño, en la métrica agregada descrita en el artículo. No prueba que un corte fijo de 400 sea óptimo.
+- [Distilling step-by-step](https://arxiv.org/abs/2305.02301) compara T5 de 770M con PaLM de 540B en ANLI usando el 80 % del entrenamiento; no es GSM8K ni una demostración para Rondo. El trabajo también estudia T5 de 220M.
+- [SmolLM3](https://github.com/huggingface/blog/blob/main/smollm3.md) usó 35B tokens de razonamiento en mid-training y datos de OpenThoughts3 y Nemotron R1. Es otra escala de datos y modelo; no evidencia que esas trazas quepan en 512. [SmolLM2](https://islinxu.github.io/smol-training-playbook/) añadió FineMath y Stack-Edu durante el entrenamiento; no se verificó un resultado numérico específico de destilación de razonamiento comparable.
+
+## Filtros propuestos y protocolo
+
+1. Separar por pregunta antes de mezclar. Excluir GSM8K test y MATH test, sus variantes y paráfrasis detectables; comparar texto normalizado, similitud léxica y semántica y revisar manualmente casos dudosos. Excluir de Numina/MetaMath fuentes de test identificadas y cualquier registro cuya procedencia sea ambigua cuando no pueda descartarse contaminación. La ausencia de coincidencia no garantiza ausencia de contaminación.
+2. Solo inglés, problemas escolares autocontenidos y una respuesta numérica final única, entera y finita. Convertir separadores y signo de forma inequívoca; rechazar unidades ambiguas, múltiples respuestas, fracciones no enteras y extracción dudosa. Calcular operaciones en entorno seguro y cotejar con respuesta independiente; revisión manual de una muestra estratificada. No ejecutar código arbitrario del dataset.
+3. Medir con el tokenizador SmolLM real y plantilla final incluyendo tokens especiales: total menor de 400, y en todo caso máximo 512. Reservar margen para formato y fin de secuencia. Rechazar soluciones incompletas y contradicciones. Convertir la última línea a `Answer: N` solo después de verificar N.
+4. Mantener fuentes y revisiones, conservar IDs y agrupar variantes por pregunta original. Deduplicar exactos y casi duplicados entre fuentes, generador sintético y splits. Priorizar respuestas nativamente cortas. Si se resumen trazas largas, generar una solución nueva, verificarla y etiquetarla como derivada; comparar con línea base sin resumen.
+5. Para GRPO conservar solo pregunta sin solución ni respuesta en el prompt y `answer` entero separado para recompensa exacta. Evitar pistas en metadatos, nombres y plantillas. Reservar un conjunto de validación propio sin parentesco con entrenamiento; medir exactitud, formato, longitud y resultados por dificultad. Mezclar GSM8K train con ejemplos sintéticos verificados sin duplicar preguntas; no se inspeccionó el generador existente.
+
+Las licencias declaradas no aseguran derechos sobre todas las fuentes ni sobre salidas de servicios comerciales; registrar términos aplicables, procedencia y fecha aunque el uso sea personal. En particular, la licencia de una ficha y las condiciones de los modelos comerciales son cuestiones distintas.
+
+## Supuestos y pendientes
+
+Se asume que la plantilla final permite contar conjuntamente entrada y salida y que el generador puede suministrar una respuesta verificable. Los presupuestos iniciales son propuestas y se reducirán si no pasan los filtros. No se midió ningún ejemplo con el tokenizador real, ni se verificó el porcentaje de enteros correctos o de trazas menores de 400 tokens. Se requieren muestras aleatorias y revisión por dataset antes de afirmar que existe volumen suficiente. No se verificaron varios maestros, tamaños, licencias a nivel de fuente ni los detalles del generador existente. La muestra inicial de cinco filas puede estar ordenada y ser muy poco representativa.

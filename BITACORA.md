@@ -368,3 +368,28 @@ Entrada escrita por Luna.
 - **Verificación local.** En Windows con Python 3.12 y Torch en CPU, `python -m pytest -q tests --basetemp=tmp/pytest-codex` dio `280 passed, 11 skipped in 56.07s`. Pasaron `bash -n` y `git diff --check`. Se regeneró el notebook de Colab. Con el tokenizador SmolLM y semilla 0 se generaron en `tmp` 2.508 trazas sintéticas (2.000/200/200 para entrenamiento, validación y prueba, más 100/8 para GRPO). El máximo observado fue de 188 tokens.
 - **Entrega.** Sin ejecución en el pod ni gastos de nube. Los cambios quedaron sin commit por falta de permiso para crear `.git/index.lock`.
 - **Siguiente paso.** Medir en el pod la aceptación de cada fuente, comprobar el plan de lotes con los tokens disponibles y medir los tiempos de entrenamiento y evaluación.
+
+## 2026-12-18 (America/Bogota) - Orca-Math en el perfil inglés
+
+Entrada escrita por Luna.
+
+- **Decisión.** En [la receta inglesa](docs/RONDO_EN.md), ejecutar `orca-en` después de `sft-data` y `gsm-en` para excluir preguntas ya adquiridas. Se excluye también el panel. Se aceptan chats de hasta 400 tokens cuya respuesta entera final aparezca como resultado de una igualdad en la traza.
+- **Fuente y muestra.** En las filas 0 a 5 del visor de [Orca-Math](https://huggingface.co/datasets/microsoft/orca-math-word-problems-200k), el extractor rechazó la primera y la última y devolvió 45, 804, 56 y 24 en las demás. La prosa carece de una clave independiente que permita comprobar la respuesta. La revisión fijada es `29255d1770cc4eac66e5e7fa378cba542c026350`.
+- **Plan de SFT.** Si existe Orca, se añade a la mezcla y su reserva se incorpora a la validación. Con 2.000 trazas sintéticas, 8.000 chats, 2.000 ejemplos de GSM8K y 25.000 de Orca, una época admite 12.333 pasos completos de tres filas. Es una estimación sin entrenamiento.
+- **GRPO.** Se mezclan preguntas con respuesta entera y se conserva la validación propia. En una simulación con Python 3.10 y semilla 0, las 100 sintéticas ocupaban el inicio de un conjunto de 27.100 filas antes de barajar. Ninguna quedó en los primeros 100 grupos. Con 196M parámetros, muchos grupos de GSM8K y Orca podrían dar recompensas constantes y dejar al modelo sin señal de aprendizaje.
+- **Verificación local.** Con `HF_HOME=tmp/hf` y la caché de pytest en `tmp`, `python -m pytest -q tests --basetemp=tmp/pytest-codex` dio `294 passed, 10 skipped in 62.83s (0:01:02)`. Pasaron `bash -n` y `git diff --check`. Dos generaciones consecutivas del notebook de Colab produjeron archivos idénticos.
+- **Siguiente paso.** Revisar a mano 50 filas en el pod antes de entrenar y medir cuántos grupos de cada fuente aportan gradiente.
+
+## 2026-12-18 (America/Bogota) - Trazas destiladas y ajuste del pool de GRPO
+
+Entrada escrita por Claude (Opus 5.5).
+
+- **Investigación (Terra 6.1 high).** Informe en [TRAZAS_DESTILADAS](docs/TRAZAS_DESTILADAS.md), copiado desde `rondo-investigacion`.
+  - Las trazas de R1, QwQ y Gemini (OpenThoughts, OpenR1, OpenMathReasoning) son de 1.000 a 18.000 tokens estimados; no caben en 512.
+  - Las cortas útiles son Orca-Math, MetaMathQA y NuminaMath-CoT en su parte escolar.
+  - No se encontraron datasets públicos verificables con salidas de Fable o Astra.
+  - Longitudes estimadas con 5 filas, sin medir con el tokenizador.
+- **Orca-Math en el perfil inglés.** Claude implementó la adquisición; Astra 6.3 medium completó la receta, las pruebas y la documentación.
+  - El entero final se acepta solo si la traza lo calcula (`= N`). No hay clave independiente: hay que revisar 50 filas a mano en el pod.
+- **Corrección de Claude.** El pool de GRPO limita GSM8K y Orca a `GRPO_STEPS / 4` filas cada uno. Sin tope, la baraja uniforme de 27.100 preguntas eligió 0 sintéticas en 100 grupos, y las sintéticas son las que dan señal a 196M.
+- **Verificación.** Suite en WSL: 302 pasan, 2 omitidas. Nada descargado y USD 0.

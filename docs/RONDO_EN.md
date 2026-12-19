@@ -55,6 +55,7 @@ bash scripts/rondo_es.sh eval
 bash scripts/rondo_es.sh sft-data --download
 bash scripts/rondo_es.sh dpo-data --download
 bash scripts/rondo_es.sh gsm-en --download
+bash scripts/rondo_es.sh orca-en --download
 bash scripts/rondo_es.sh sft
 bash scripts/rondo_es.sh reasoning-data
 bash scripts/rondo_es.sh sft-reasoning
@@ -72,17 +73,36 @@ bash scripts/rondo_es.sh eval-stages
   de al menos `DPO_MARGIN` (1 por defecto, también `--margin`). Variables
   `DPO_ROWS`, `DPO_EXAMPLES` y `DPO_HOLDOUT`.
 - GSM usa solo main/train, 2.000 trazas y 200 de validación. Variables
-  `GSM_ROWS`, `GSM_EXAMPLES` y `GSM_HOLDOUT`. Las tres adquisiciones separan
+  `GSM_ROWS`, `GSM_EXAMPLES` y `GSM_HOLDOUT`.
+- Orca-Math es opcional. Ejecutar `sft-data`, luego `gsm-en` y por último
+  `orca-en` para excluir preguntas de entrenamiento y validación ya adquiridas.
+  Orca examina hasta `ORCA_ROWS=200035` filas y busca `ORCA_EXAMPLES=25000`
+  trazas de entrenamiento y `ORCA_HOLDOUT=500` de validación. Cada chat
+  completo debe caber en 400 tokens. Las cuatro adquisiciones separan
   por hash de la primera pregunta, escriben validación en `*.validation.jsonl`
   y registran filtros en los manifiestos. Si faltan ejemplos se detienen antes
   de escribir. Usar topes de validación positivos en la receta.
-- El segundo SFT combina las 2.000 trazas sintéticas, las 2.000 GSM y el
-  repaso de los 8.000 chats de entrenamiento durante una época como máximo.
-  Validación combina las dos reservas de trazas. DPO y GRPO parten de
-  `sft-reasoning.pt` por separado. GRPO usa dos familias adicionales con
-  100 problemas y 8 de validación. Definir `GRPO_STEPS` antes de generar
-  si se cambia la cuota. El panel interno usa 16 problemas y 8 chats.
-  Los datos de prueba quedan fuera de la mezcla de trazas.
+- **Antes de entrenar, revisar a mano 50 filas de Orca en el pod.** Comparar
+  pregunta, cálculo y cierre `Answer: N`. La prosa generada por GPT-4-Turbo
+  carece de una clave independiente. Se exige que el último número de la
+  línea final sea entero y aparezca como `= N` en la traza. Un resultado
+  intermedio o un cálculo incorrecto puede pasar el filtro y afectar tanto
+  al SFT como a la recompensa de GRPO.
+- El segundo SFT combina 2.000 trazas sintéticas, 2.000 GSM y 8.000 chats.
+  Si existe `$CHAT_DATA/orca-en.jsonl`, verifica ambos archivos de Orca,
+  agrega el entrenamiento a `sft-mix.jsonl` y la reserva a `sft-validation.jsonl`
+  junto con las reservas sintética y GSM. Con tres ejemplos por paso y una
+  época, 37.000 filas dan 12.333 pasos completos (`TRACE_STEPS` con Orca).
+  Sin Orca se mantienen el tope de 12.000 pasos y los 4.000 pasos efectivos.
+- DPO y GRPO parten de `sft-reasoning.pt` por separado. El pool de GRPO
+  (`grpo-mix.jsonl`) contiene los 100 problemas sintéticos y, de GSM8K y Orca si
+  existen, solo las primeras `GRPO_REAL` filas de cada uno (por defecto
+  `GRPO_STEPS / 4`, es decir 25). Los archivos ya vienen barajados. Así, en 100
+  grupos, unos dos tercios son sintéticos. Con 196M, la mayoría de los grupos de
+  Orca y GSM pueden tener recompensa constante y no aportar gradiente: las
+  sintéticas dan la señal. Sin el tope, la baraja uniforme sobre 27.100
+  preguntas eligió 0 sintéticas en los primeros 100 grupos. Solo se valida con
+  los 8 problemas de `grpo-validation.jsonl`.
 
 ## Benchmarks
 

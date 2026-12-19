@@ -14,7 +14,6 @@ case "$PROFILE" in
     MIX=${MIX:-edu-en=45 dclm=25 cosmo=15 wiki-en=10 math=5}
     REASONING_EXAMPLES=${REASONING_EXAMPLES:-2000}
     REASONING_HOLDOUT=${REASONING_HOLDOUT:-200}
-    TRACE_STEPS=${TRACE_STEPS:-12000}
     GRPO_VAL=${GRPO_VAL:-8}
     TARGET=${TARGET:-1000000000}
     RUN=${RUN:-runs/rondo-en-196m/${VARIANT:-x3}-s${SEED:-0}}
@@ -46,18 +45,19 @@ t = training_tokenizer()
 print(TOKENIZER_NAME, TOKENIZER_REVISION, len(t))
 PY
     ;;
-  web|wiki|edu|books|en|edu-en|dclm|cosmo|wiki-en|math|gsm-en|sft-data|dpo-data)
-    if [[ "$PROFILE" == en && ( "$stage" == sft-data || "$stage" == dpo-data || "$stage" == gsm-en ) ]]; then
+  web|wiki|edu|books|en|edu-en|dclm|cosmo|wiki-en|math|gsm-en|orca-en|sft-data|dpo-data)
+    if [[ "$PROFILE" == en && ( "$stage" == sft-data || "$stage" == dpo-data || "$stage" == gsm-en || "$stage" == orca-en ) ]]; then
       case "$stage" in
         sft-data) options=(sft-en --output "$CHAT_DATA/sft.jsonl" --max-rows "${SFT_ROWS:-150000}" --everyday-rows "${EVERYDAY_ROWS:-3000}" --max-examples "${SFT_EXAMPLES:-8000}" --holdout "${SFT_HOLDOUT:-400}") ;;
         dpo-data) options=(dpo-en --output "$CHAT_DATA/dpo.jsonl" --max-rows "${DPO_ROWS:-61000}" --max-examples "${DPO_EXAMPLES:-2000}" --holdout "${DPO_HOLDOUT:-200}" --margin "${DPO_MARGIN:-1}") ;;
         gsm-en) options=(gsm-en --output "$CHAT_DATA/gsm-en.jsonl" --max-rows "${GSM_ROWS:-7473}" --max-examples "${GSM_EXAMPLES:-2000}" --holdout "${GSM_HOLDOUT:-200}") ;;
+        orca-en) options=(orca-en --output "$CHAT_DATA/orca-en.jsonl" --max-rows "${ORCA_ROWS:-200035}" --max-examples "${ORCA_EXAMPLES:-25000}" --holdout "${ORCA_HOLDOUT:-500}") ;;
       esac
       python -m scripts.acquire_spanish "${options[@]}" --seed "$SEED" "$@"
       exit
     fi
     case "$stage" in
-      gsm-en) echo "Use PROFILE=en" >&2; exit 2 ;;
+      gsm-en|orca-en) echo "Use PROFILE=en" >&2; exit 2 ;;
       edu-en|dclm|cosmo|wiki-en|math)
         [[ "$PROFILE" == en ]] || { echo "Use PROFILE=en" >&2; exit 2; }
         case "$stage" in
@@ -106,23 +106,41 @@ PY
     fi
     traces="$REASONING/train.jsonl"
     validation="$REASONING/validation.jsonl"
+    replay=("$traces" "$CHAT_DATA/sft.jsonl")
     if [[ "$PROFILE" == en ]]; then
       if [[ "$stage" == grpo ]]; then
-        traces="$REASONING/grpo.jsonl"
+        # Synthetic problems carry the reward signal at 196M; cap the real ones so they cannot
+        # drown them (uniform sampling over 27k GSM/Orca rows picked 0 synthetic in 100 groups).
+        traces="$REASONING/grpo-mix.jsonl"
+        cat "$REASONING/grpo.jsonl" > "$traces"
+        for source in gsm-en orca-en; do
+          if [[ -f "$CHAT_DATA/$source.jsonl" ]]; then
+            head -n "${GRPO_REAL:-$(( ${GRPO_STEPS:-100} / 4 ))}" "$CHAT_DATA/$source.jsonl" >> "$traces"
+          fi
+        done
         validation="$REASONING/grpo-validation.jsonl"
       else
         python -m scripts.prepare_spanish "$CHAT_DATA" --profile en --verify-chat sft
-        python -m scripts.prepare_spanish "$CHAT_DATA" --profile en --verify-chat gsm-en
+        sources=(gsm-en)
+        if [[ -f "$CHAT_DATA/orca-en.jsonl" ]]; then
+          sources+=(orca-en)
+          TRACE_STEPS=${TRACE_STEPS:-12333}
+        fi
+        TRACE_STEPS=${TRACE_STEPS:-12000}
+        holdouts=("$validation")
+        for source in "${sources[@]}"; do
+          python -m scripts.prepare_spanish "$CHAT_DATA" --profile en --verify-chat "$source"
+          replay+=("$CHAT_DATA/$source.jsonl")
+          holdouts+=("$CHAT_DATA/$source.validation.jsonl")
+        done
         validation="$REASONING/sft-validation.jsonl"
-        cat "$REASONING/validation.jsonl" "$CHAT_DATA/gsm-en.validation.jsonl" > "$validation"
+        cat "${holdouts[@]}" > "$validation"
       fi
     fi
     common=(--config "$RUN/config.json" --seed "$SEED"
       --validation "$validation" --output "$RUN/$stage.pt" --log-file "$RUN/$stage-log.jsonl")
     if [[ "$stage" == sft-reasoning ]]; then
       # Replay general chat: traces alone raised chat NLL from 4.8 to 8.4 in the 21.8M pilot.
-      replay=("$traces" "$CHAT_DATA/sft.jsonl")
-      if [[ "$PROFILE" == en ]]; then replay+=("$CHAT_DATA/gsm-en.jsonl"); fi
       cat "${replay[@]}" > "$REASONING/sft-mix.jsonl"
       python -m scripts.sft "${common[@]}" --data "$REASONING/sft-mix.jsonl" --pretrained "$RUN/sft.pt" --full-context-only \
         --micro-batch "${POST_BATCH:-1}" --accum-steps "${POST_ACCUM:-3}" --steps "${TRACE_STEPS:-500}" \
@@ -167,7 +185,7 @@ PY
       --eval-every "${POST_EVAL:-100}" --save-every "${POST_SAVE:-300}" --full-context-only "$@"
     ;;
   help|-h|--help)
-    echo "Stages: tokenizer | web|wiki|edu|books|en|edu-en|dclm|cosmo|wiki-en|math|gsm-en|sft-data|dpo-data [--download] | prepare | plan | train [--resume] | eval | sft | reasoning-data | sft-reasoning | dpo | grpo | eval-stages | bench"
+    echo "Stages: tokenizer | web|wiki|edu|books|en|edu-en|dclm|cosmo|wiki-en|math|gsm-en|orca-en|sft-data|dpo-data [--download] | prepare | plan | train [--resume] | eval | sft | reasoning-data | sft-reasoning | dpo | grpo | eval-stages | bench"
     echo "See docs/RONDO_ES.md or docs/RONDO_EN.md. DATA=$DATA CONFIG=$CONFIG VARIANT=$VARIANT MIX=\"$MIX\" RUN=$RUN"
     ;;
   *) echo "Unknown stage: $stage" >&2; exit 2 ;;

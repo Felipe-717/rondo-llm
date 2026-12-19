@@ -141,8 +141,8 @@ def main():
     if args.verify_chat:
         training_tokenizer()
         stage = args.verify_chat
-        if args.profile == "en" and stage in ("sft", "dpo", "gsm-en"):
-            source = stage if stage == "gsm-en" else stage + "-en"
+        if args.profile == "en" and stage in ("sft", "dpo", "gsm-en", "orca-en"):
+            source = stage if stage in ("gsm-en", "orca-en") else stage + "-en"
             verify_source(args.root / (stage + ".validation.jsonl"), source)
             verify_source(args.root / (stage + ".jsonl"), source)
         else:
