@@ -1,45 +1,168 @@
-# Rondo
+# Rondo LLM
 
-Rondo is an experimental causal language model combining gated delta recurrence, hashed n-gram memory and a shared transformer core. The current implementation is a small synthetic-data reference for local development, not a trained 200M model or a production training pipeline.
+Rondo es un modelo de lenguaje pequeño, de 196M parámetros, entrenado desde cero en una sola GPU. Usa una arquitectura con bloques que se repiten en bucle (*loops*). Este repositorio contiene el código, la receta completa y los resultados medidos de dos corridas: preentrenamiento, SFT, DPO y GRPO, con benchmarks.
 
-![Rondo architecture](docs/rondo-architecture.svg)
+Es el primero de una serie de proyectos personales sobre LLM. El objetivo es entender qué se puede lograr con un presupuesto de unos 20 USD de GPU, no competir con modelos de producción.
 
-## Local checks
+## En resumen
 
-The existing Windows Anaconda base environment contains PyTorch CPU and pytest. From PowerShell in the project directory:
+- **Corrida inglesa:** 936M tokens de preentrenamiento en una RTX 4090 alquilada, en 14 h. La corrida completa, con post-entrenamiento y evaluaciones, tomó unas 20 h y costó unos 19 USD.
+- **Los loops funcionan.** Pasar el mismo bloque 3 veces en vez de 1 baja la perplejidad de 45,6 a 14,1 en Cosmopedia, sin añadir parámetros.
+- **El SFT es lo que más ayuda.** El modelo pasa de repetir texto sin fin a responder con formato de asistente, y acierta datos sencillos como «The capital of France is Paris».
+- **El razonamiento no aparece a esta escala.** Ni las trazas de matemáticas, ni DPO, ni GRPO le enseñan aritmética: 0 % en GSM8K. Además empeoran las tareas generales por olvido.
 
-```powershell
-& "$env:USERPROFILE\anaconda3\python.exe" -m pytest tests -q
-& "$env:USERPROFILE\anaconda3\python.exe" scripts/count_params.py --config configs/rondo-200m.json
+## Arquitectura
+
+Configuración de [`configs/rondo-es-196m.json`](configs/rondo-es-196m.json):
+
+| Parámetro | Valor |
+|---|---|
+| Parámetros únicos | ~196M |
+| Ancho | 1024, con 16 cabezas |
+| Contexto | 512 tokens |
+| Tokenizador | SmolLM, 49.152 tokens |
+| Loops del núcleo | 3 |
+| Modo de loop | `attnres` |
+
+El modelo tiene tres tramos:
+
+```
+tokens -> embedding
+       -> preludio: 2 bloques GDN
+       -> núcleo:   3 bloques GDN + 1 de atención     } se repite 3 veces con los mismos pesos
+       -> coda:     1 bloque GDN + 1 de atención
+       -> logits
 ```
 
-The existing `torch_gpu` environment provides CUDA PyTorch. From the project root, run synthetic training and resume the same checkpoint:
+- **GDN:** Gated DeltaNet, una capa recurrente lineal implementada con [flash-linear-attention](https://github.com/fla-org/flash-linear-attention).
+- **Profundidad:** el núcleo se reutiliza en cada pasada, así que el modelo tiene 16 bloques de profundidad efectiva con solo 8 bloques de pesos.
+- **Conexiones entre pasadas:** en vez de conexiones residuales simples se usa *Block Attention Residuals*. Cada bloque lee, con una atención en profundidad, la salida del embedding, del preludio y de cada pasada anterior.
+- **Optimización:** Muon para las matrices, AdamW para el resto y un programa de tasa de aprendizaje WSD (calentamiento, fase estable y caída).
 
-```powershell
-& "$env:USERPROFILE\anaconda3\envs\torch_gpu\python.exe" -m scripts.train_local --device cuda --steps 3 --checkpoint runs/gpu-smoke.pt
-& "$env:USERPROFILE\anaconda3\envs\torch_gpu\python.exe" -m scripts.train_local --device cuda --steps 5 --checkpoint runs/gpu-smoke.pt --resume
+El código del modelo está en [`rondo/model.py`](rondo/model.py) y la fábrica de producción en [`rondo/factory.py`](rondo/factory.py).
+
+## Receta de entrenamiento (corrida inglesa)
+
+| Etapa | Datos | Duración en RTX 4090 |
+|---|---|---|
+| Preentrenamiento | 936M tokens: FineWeb-Edu 45 %, DCLM 25 %, Cosmopedia 15 %, Wikipedia 10 %, matemáticas 5 % | 14 h 05 min |
+| SFT | conversaciones generales en inglés | 30 min |
+| SFT con trazas | trazas de razonamiento (GSM8K, Orca-Math y un generador sintético) mezcladas con chat de repaso | 2 h 56 min |
+| GRPO | 100 grupos de 8 muestras con recompensa verificable | 9 min |
+| DPO | 2.000 pares de preferencias | 9 min |
+| Evaluación | perplejidad, evaluación por etapa y benchmarks | ~35 min |
+
+Todo corre con un solo comando dentro de un tmux, con una prueba de humo previa: [`scripts/pod_en.sh`](scripts/pod_en.sh). La guía está en [`docs/RONDO_EN.md`](docs/RONDO_EN.md) y la guía de RunPod en [`docs/RUNPOD.md`](docs/RUNPOD.md).
+
+## Resultados
+
+### Preentrenamiento
+
+![Loss de preentrenamiento](docs/img/pretrain_loss.png)
+
+La loss cae rápido durante el calentamiento y se queda entre 3,7 y 4,0 durante la fase estable. Solo vuelve a bajar en la caída final del programa WSD, hasta 3,39. La corrida anterior, en gris, sigue la misma curva, pero se detuvo en 675M tokens al agotarse una de sus fuentes.
+
+### Los loops sí aportan
+
+![Perplejidad por número de loops](docs/img/perplexity_loops.png)
+
+Es el mismo modelo, evaluado con 1, 2 o 3 pasadas del núcleo. Cada pasada extra reduce la perplejidad en todas las fuentes. El salto de 1 a 2 es el más grande.
+
+### Post-entrenamiento
+
+![Métricas por etapa](docs/img/post_training.png)
+
+- **El SFT da la mejor NLL de chat:** baja de 4,79 a 3,64.
+- **Las trazas de razonamiento cambian el estilo.** Las respuestas son más cortas y repiten menos, pero empeoran el chat general a 4,07, pese al repaso.
+- **DPO y GRPO casi no cambian nada.**
+
+![SFT con trazas y GRPO](docs/img/reasoning_grpo.png)
+
+El SFT con trazas aprende el formato: la loss de validación baja de 1,67 a 0,89. GRPO, en cambio, no encuentra señal. Entre el 60 y el 80 % de los grupos dan la misma recompensa en sus 8 muestras, y la recompensa media se queda cerca de 0.
+
+### Benchmarks
+
+![Benchmarks](docs/img/benchmarks.png)
+
+Las muestras son pequeñas, de 16 a 256 ejemplos por tarea, así que cada número tiene varios puntos de margen.
+
+- **El modelo base supera claramente al azar en PIQA, ARC-Easy, SIQA y LAMBADA.**
+- **En HellaSwag, MMLU, Winogrande y ARC-Challenge** el modelo base queda en el nivel del azar, o por debajo.
+- **En BoolQ** no supera la clase mayoritaria.
+- **El modelo final** (SFT, trazas y GRPO) cae en casi todo frente al base. LAMBADA, que mide continuar texto, baja de 19,9 % a 6,6 %.
+
+## Preguntas sencillas: modelo anterior vs modelo nuevo
+
+Se hicieron las mismas preguntas a los SFT de las dos corridas, a temperatura 0:
+
+| Pregunta | SFT anterior (675M tokens) | SFT nuevo (936M tokens) |
+|---|---|---|
+| The capital of France is | «…is Étienne, a city renowned for its historical landmarks, cultural landmarks, and cultural landmarks…» | «The capital of France is **Paris**.» |
+| Albert Einstein was born in | «…the United States of America in 1900. He was born in the United States of America in 1900…» | «Albert Einstein was born in 1989.» |
+| What is the largest planet in the solar system? | «…is the Sun. It is a gas, gas, and gas…» | «…is the largest planet in the solar system. It is a massive planet…» |
+| In physics, Newton's second law states that | «…the first law states that the first law states that…» | «…if a function is a function of a function…» |
+
+Conteo manual sobre 12 preguntas:
+
+| Etapa | Repetición a temp 0 (anterior → nuevo) | Repetición a temp 0,8 | Errores factuales |
+|---|---|---|---|
+| SFT | 11 → 7 | 3 → 1 | 4 → 2 |
+
+Las respuestas completas de todas las etapas están en [`docs/results/preguntas_sencillas.md`](docs/results/preguntas_sencillas.md).
+
+Con cinco preguntas más largas ningún modelo responde bien:
+
+- Para «60 mph durante 3 horas», el modelo anterior divide en vez de multiplicar y el nuevo entra en bucle.
+- Ninguno distingue un virus de una bacteria.
+- Solo el modelo anterior escribe bien `return sum(numbers)`.
+
+Las respuestas completas están en [`docs/results/preguntas_complejas.md`](docs/results/preguntas_complejas.md).
+
+## Hallazgos
+
+1. **Un modelo de 196M parámetros con menos de 1B tokens aprende la forma del idioma, no hechos ni razonamiento.** Escribe inglés fluido y con formato, pero inventa datos.
+2. **Repetir el núcleo es una forma barata de ganar profundidad.** Tres pasadas mejoran la perplejidad en todas las fuentes sin añadir parámetros.
+3. **El programa WSD concentra la mejora al final.** Durante la fase estable la loss parece estancada, pero la caída final baja casi 0,4 nats. No conviene juzgar una corrida WSD a mitad de camino.
+4. **El SFT es la etapa con mejor relación costo-beneficio.** En 30 minutos convierte un generador que repite texto en algo parecido a un asistente.
+5. **GRPO necesita un modelo que ya acierte a veces.** Si las 8 muestras de un grupo fallan igual, la ventaja es cero y no hay gradiente. A 196M parámetros, casi todos los grupos quedan así.
+6. **Especializar en matemáticas cuesta capacidad general.** Las trazas, DPO y GRPO bajan PIQA, ARC-Easy y LAMBADA sin dar aciertos en GSM8K.
+7. **Más datos no se notan todavía en preguntas abiertas.** Los 260M tokens extra mejoran algunos datos sencillos, pero no la coherencia en respuestas largas.
+
+## Cómo reproducir
+
+En un pod con una RTX 4090 y CUDA 12.8 o superior:
+
+```bash
+git clone https://github.com/Felipe-717/rondo-llm.git && cd rondo-llm
+FULL_TARGET=936000000 bash scripts/pod_en_tmux.sh
+tmux attach -t rondo
 ```
 
-Here `--steps` is the total number of steps, not the number to add. These checkpoints are for the tiny reference model, not the final training format. No datasets are downloaded by the local tests.
+La prueba de humo mide la velocidad y se detiene si la corrida no cabe en el presupuesto de horas. Al terminar, todo queda en `/workspace/rondo-en/rondo-en-export.tar`.
 
-To run the 224-token end-to-end synthetic smoke test on the local GPU:
+Para probar un checkpoint:
 
-```powershell
-& "$env:USERPROFILE\anaconda3\envs\torch_gpu\python.exe" -m scripts.smoke_local --device cuda
+```bash
+python -m scripts.sample --config <config.json> --checkpoint sft.pt --chat --temperature 0 \
+  --prompt "The capital of France is"
 ```
 
-The reference-only parameter estimate uses the simplified GDN and a provisional vocabulary. The FLA candidate in `configs/rondo-fla-200m.json` counts 196,014,881 unique parameters on the meta device; tokenizer selection and hardware fit remain unverified. `scripts.count_production` loads the pinned FLA layer before counting. `scripts.train_prepared` connects single-source windows, the optimizer, scheduler and compatibility-checked checkpoints; it is a scaffold, not yet validated with native Muon or full-scale training.
+Las pruebas locales se corren con `python -m pytest tests -q`. Las pruebas de kernels FLA necesitan Linux o WSL con CUDA.
 
-The Python-loop reference is for small correctness tests. On the RTX 3050 under WSL, seven FLA CUDA checks passed with `TRITON_F32_DEFAULT=ieee`, and a tiny synthetic FLA training, resume and generation smoke passed. Default precision failed two state tolerances, and Windows Triton did not compile the kernel. Full production training, data preparation and cached generation remain unverified.
+## Estructura del repositorio
 
-In WSL, run `bash scripts/test_fla.sh` for the validated IEEE-precision parity checks. For the small production smoke, set the local Python header paths and Triton cache as in that script, then run `.venv-linux/bin/python -m scripts.smoke_fla --device cuda`. A CPU test that mocks FLA does not establish GPU kernel compatibility. The production smoke uses synthetic tokens and a temporary checkpoint; its default model is small. Do not run the provisional 200M configuration on a 4 GB GPU.
+| Ruta | Contenido |
+|---|---|
+| `rondo/` | modelo, capas GDN, optimizador, checkpoints, chat e inferencia |
+| `scripts/` | preparación de datos, entrenamiento, SFT, DPO, GRPO, evaluación y orquestación del pod |
+| `configs/` | configuraciones del modelo (piloto de 21,8M, 196M y 500M) |
+| `tests/` | pruebas unitarias y de integración |
+| `docs/` | recetas, investigación de datos y arquitectura, resultados y gráficas |
+| `BITACORA.md` | registro fechado de cada sesión de trabajo, con decisiones y mediciones |
 
-See [PHASES.md](PHASES.md) for the execution plan and [BITACORA.md](BITACORA.md) for the work log.
+## Limitaciones
 
-## Local data prototype
-
-`python -m scripts.prepare_data --help` describes preparation of existing JSONL documents. The default tokenizer is the SmolLM-135M snapshot `741998987a281c7f2bdeb0cecb39ae57446e71df` and loads from the local Hugging Face cache only. The prototype does not download datasets, retrieve Python-Edu file contents, mix corpora, deduplicate a corpus, or pack documents. Its window iterator tracks document and token offsets for resumption, but is not yet connected to production training. See Phase 2 before using real data.
-
-Run `python -m scripts.verify_data <prepared-directory>` to check manifest structure, shard hashes, counts, and exact-document separation between splits before using a prepared dataset.
-
-For the tokenizer files cached in this workspace, set `HF_HOME="$PWD/data/hf-home"` and `HF_HUB_OFFLINE=1` in WSL. To verify the real cached tokenizer against synthetic text without network access, also set `RONDO_REAL_TOKENIZER=1` and run `.venv-linux/bin/python -m pytest tests/test_tokenizer_offline.py -q`. These files contain tokenizer assets and model configuration only, not model weights or datasets.
+- Los benchmarks usan muestras pequeñas y una sola semilla.
+- La comparación entre corridas mezcla varios cambios: más tokens, otra mezcla de datos y otro código de entrenamiento.
+- Los pesos no se publican en este repositorio.
+- Los datos de entrenamiento vienen de datasets públicos de Hugging Face y no se filtraron por licencia. Revisa sus términos antes de cualquier uso.
