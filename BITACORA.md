@@ -406,3 +406,101 @@ Entrada escrita por Claude (Opus 5.5).
 - `scripts/pod_en_tmux.sh` abre la sesión `rondo`, con la salida en vivo y la GPU, el disco y la RAM.
 - **Error encontrado por la prueba nueva:** con `all`, el `TARGET` de 4M de la prueba de humo pasaba a la corrida completa. Ahora se usa `FULL_TARGET`.
 - **Verificación.** `tests/test_pod_en.py` con una receta falsa (sondeo con OOM, salto de etapas hechas, reanudación del entrenamiento, rechazo por horas). Nada se ejecutó en GPU real; la prueba de humo del pod es la primera ejecución con datos reales.
+
+## 2026-12-18 (America/Bogota) - Corrida inglesa en RunPod: prueba de humo y arranque del preentrenamiento
+
+Entrada escrita por Claude (Opus 5.5); Luna no estaba disponible.
+
+- **Pod.**
+  - Hardware: 1 RTX 4090 Secure, 250 GB de disco, 64 CPU, torch 2.9.1+cu130 preinstalado.
+  - Repo copiado por SSH con `git bundle`; todo corre en la sesión tmux `rondo`.
+- **Medido en la prueba de humo.**
+  - Lote 16 con acumulación 4 (el de 32 da OOM).
+  - Velocidad: 21.243 tok/s con 22,1 GB de pico.
+  - Aceptación en los datos de post-entrenamiento:
+    - SFT: 215 de 748
+    - DPO: 110 de 307
+    - GSM8K: 220 de 220
+    - Orca: 550 de 2.120 (1.176 sin entero fiable)
+- **Errores corregidos** (commit 71c53be):
+  - El resultado del entrenamiento contenía una `Fraction` que no se podía serializar a JSON.
+  - La shell interactiva de RunPod define `HF_HOME=/workspace/.cache/huggingface`, otra caché sin el tokenizer. Ahora `pod_en.sh` fija `HF_HOME`.
+- **Datos completos.**
+  - Descarga de las 5 fuentes en unos 16 min y tokenización en 47 min, con 1,25 GB de texto solo de edu-en.
+  - Con un 20 % de relleno y la mezcla 45/25/15/10/5, el máximo alcanzable fue 936M tokens, no 1B.
+  - Decisión: `FULL_TARGET=936000000`, aceptada por Felipe. Son 35.829 pasos.
+- **Estado.** El preentrenamiento arrancó a las 04:01 UTC del 19/12, con una proyección de unas 12–13 h.
+- **Pendiente.**
+  - Hugging Face avisó de throttling anónimo; no se inició sesión.
+  - Revisar a mano `orca-review.md`.
+  - Bajar el export antes de detener el pod.
+  - Más adelante, subir el `TARGET` por defecto del perfil o adquirir más datos para llegar a 1B real.
+
+## 2026-12-19 (America/Bogota) - Corrida inglesa completa: resultados del pre y del post-entrenamiento
+
+Entrada escrita por Claude (Opus 5.5); Luna no estaba disponible.
+
+- **Ejecución (medida).**
+  - La cadena `pod_en.sh all` terminó sin errores el 19/12 a las 22:33 UTC, tras unas 20 h de pod con 1 RTX 4090.
+  - Costo aproximado: unos 19 USD a 0,93 USD/h.
+  - Duración por etapa:
+
+    | Etapa | Duración |
+    |---|---|
+    | Pre | 14 h 05 min |
+    | SFT | 30 min |
+    | SFT con trazas | 2 h 56 min |
+    | GRPO | 9 min |
+    | DPO | 9 min |
+    | Evaluación por etapas | 6 min |
+
+- **Preentrenamiento (medido).**
+  - 35.829 pasos y 935.996.224 tokens, con 0 lotes saltados.
+  - Mezcla real 45/25/15/10/5, con una desviación de 221 tokens.
+  - Velocidad de 18.200 tok/s.
+  - La loss pasó de 6,80 a 3,95 al 10 % y se quedó entre 3,7 y 4,0 durante la fase estable del WSD. En la caída final bajó a 3,39.
+- **Perplejidad del base con 3 loops (medida).**
+  - Por fuente: cosmo 14,1, math 14,2, wiki-en 25,3, edu-en 31,8 y dclm 39,7.
+  - En cosmo, con 1 y 2 loops, da 45,6 y 20,8: los loops aportan mucho.
+- **Post-entrenamiento (medido).**
+  - SFT: loss final 2,01.
+  - SFT con trazas: validación de 1,67 a 0,89.
+  - GRPO: recompensa entre 0,02 y 0,04, acierto de 0 a 1 %, y en el 70 % de los grupos las 8 muestras tuvieron la misma recompensa, sin señal de aprendizaje.
+- **Evaluación por etapas (16 preguntas, temperatura 0).**
+
+  | Etapa | NLL de chat | Repetición | Aciertos |
+  |---|---|---|---|
+  | base | 4,79 | 100 % | 0/16 |
+  | SFT | 3,64 | 69 % | 0/16 |
+  | SFT con trazas | 4,07 | 31 % | 0/16 |
+  | DPO | 4,17 | 31 % | 0/16 |
+  | GRPO | 4,05 | 25 % | 0/16 |
+
+  - A temperatura 0,8, los modelos con trazas, DPO y GRPO aciertan 1/16, una diferencia dentro del ruido.
+- **Benchmarks, base frente a GRPO (medidos con muestras de 16 a 256 ejemplos).**
+
+  | Tarea | Base | GRPO |
+  |---|---|---|
+  | piqa | 63,3 % | 55,1 % |
+  | boolq | 60,2 % | 52,3 % |
+  | winogrande | 49,2 % | 43,8 % |
+  | arc_easy | 45,3 % | 34,0 % |
+  | siqa | 39,8 % | 35,9 % |
+  | hellaswag | 23,8 % | 23,4 % |
+  | mmlu | 23,7 % | 23,7 % |
+  | lambada | 19,9 % | 6,6 % |
+  | arc_challenge | 13,3 % | 20,3 % |
+  | gsm8k | 0 | 0 |
+
+- **Lectura.**
+  - El SFT es la mejora clara.
+  - Las trazas cortas, DPO y GRPO no enseñan aritmética a 196M y 936M tokens, y producen olvido en las tareas generales.
+  - El benchmark del SFT no se corrió.
+- **Artefactos.**
+  - `runs/rondo-en/rondo-en-export.tar` en la PC (4,9 GB; sha256 `8f41e887…5080`), con 5 checkpoints, logs, métricas y `orca-review.md`.
+  - Los logs de `pipeline/` se copiaron aparte.
+  - Los datos tokenizados del pod no se bajaron; se regeneran con la cadena.
+- **Siguiente paso (propuesta).**
+  - Correr `bench` sobre `sft.pt`.
+  - Revisar `orca-review.md`.
+  - Decidir si el post-entrenamiento de razonamiento vale la pena a esta escala o si conviene un modelo más grande o más tokens.
