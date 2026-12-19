@@ -16,12 +16,18 @@ from scripts.sample import sample_tokens
 from scripts.sft import batch_response_logp, read_examples
 
 PROMPTS = Path(__file__).with_name("eval_prompts.jsonl")
-FINAL = re.compile(r"(Respuesta\s*:\s*)?([+-]?\d+(?:[.,]\d+)?)\.?", re.I)
+PROMPTS_EN = PROMPTS.with_name("eval_prompts_en.jsonl")
+SUFFIX_EN = ' End with "Answer:" and the number.'
+FINAL = re.compile(r"((?:Respuesta|Answer)\s*:\s*)?([+-]?\d+(?:[.,]\d+)?)\.?", re.I)
 
 
 def extract_answer(text):
     """Only accept a complete final line, never an intermediate calculation."""
-    match = FINAL.fullmatch(text.strip().split("\n")[-1].strip())
+    line = text.strip().split("\n")[-1].strip()
+    thousands = re.fullmatch(r"Answer\s*:\s*([+-]?\d{1,3}(?:,\d{3})+)\.?", line, re.I)
+    if thousands:
+        return Decimal(thousands[1].replace(",", "")), True
+    match = FINAL.fullmatch(line)
     if not match:
         return None, False
     return Decimal(match[2].replace(",", ".")), bool(match[1])
@@ -34,8 +40,9 @@ def repeated(tokens, n=4):
 
 @torch.no_grad()
 def evaluate(args):
-    rows = read_examples(args.prompts)
-    chats = read_examples(args.validation or PROMPTS.with_name("eval_chat.jsonl"))
+    english = getattr(args, "lang", "es") == "en"
+    rows = read_examples(args.prompts or (PROMPTS_EN if english else PROMPTS))
+    chats = read_examples(args.validation or PROMPTS.with_name("eval_chat_en.jsonl" if english else "eval_chat.jsonl"))
     if args.output.exists():
         raise FileExistsError(args.output)
     context = json.loads(Path(args.config).read_text(encoding="utf-8"))["context_length"]
@@ -91,7 +98,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", required=True)
     p.add_argument("--checkpoint", nargs=2, action="append", metavar=("STAGE", "PATH"), required=True)
-    p.add_argument("--prompts", default=PROMPTS)
+    p.add_argument("--lang", choices=("es", "en"), default="es")
+    p.add_argument("--prompts")
     p.add_argument("--validation")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--seed", type=int, default=0)

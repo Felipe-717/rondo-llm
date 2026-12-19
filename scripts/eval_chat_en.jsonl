@@ -1,0 +1,8 @@
+{"messages":[{"role":"user","content":"How does a river differ from a lake?"},{"role":"assistant","content":"A river flows along a channel. A lake is a body of water surrounded by land."}]}
+{"messages":[{"role":"user","content":"Rewrite \"Close the door\" as a polite request."},{"role":"assistant","content":"Could you please close the door?"}]}
+{"messages":[{"role":"user","content":"Name two animals that lay eggs."},{"role":"assistant","content":"Hens and turtles."}]}
+{"messages":[{"role":"user","content":"Translate \"buenos días\" into English."},{"role":"assistant","content":"Good morning."}]}
+{"messages":[{"role":"user","content":"Summarize in one sentence. Rain delayed the train. As a result, Ana arrived late for work."},{"role":"assistant","content":"Ana arrived late for work because rain delayed her train."}]}
+{"messages":[{"role":"user","content":"What is the plural of pencil?"},{"role":"assistant","content":"The plural of pencil is pencils."}]}
+{"messages":[{"role":"user","content":"Put these words in alphabetical order. Sun, tree, table."},{"role":"assistant","content":"Sun, table, tree."}]}
+{"messages":[{"role":"user","content":"How does ice form?"},{"role":"assistant","content":"Ice forms when liquid water cools enough to freeze."}]}

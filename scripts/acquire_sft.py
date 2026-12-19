@@ -41,7 +41,7 @@ def normalize(row, format):
     return {'prompt': prompt, 'chosen': chosen, 'rejected': rejected}
 
 
-def acquire(rows, output, *, repo, config, revision, split, license, max_examples, format):
+def acquire(rows, output, *, repo, config, revision, split, license, max_examples, format, metadata=None, keep_answer=False):
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     manifest_path = output.with_name(output.name + '.manifest.json')
@@ -55,7 +55,10 @@ def acquire(rows, output, *, repo, config, revision, split, license, max_example
             for row in itertools.islice(rows, max_examples):
                 counts['read'] += 1
                 try:
-                    encoded = (json.dumps(normalize(row, format), ensure_ascii=False) + '\n').encode('utf-8')
+                    item = normalize(row, format)
+                    if keep_answer:
+                        item['answer'] = row['answer']
+                    encoded = (json.dumps(item, ensure_ascii=False) + '\n').encode('utf-8')
                 except (ValueError, TypeError, UnicodeEncodeError):
                     counts['invalid'] += 1
                     continue
@@ -67,9 +70,11 @@ def acquire(rows, output, *, repo, config, revision, split, license, max_example
         manifest = {'repo': repo, 'config': config, 'revision': revision, 'split': split,
                     'license': license, 'format': format, 'max_examples': max_examples,
                     'counts': counts, 'sha256': digest.hexdigest()}
+        if metadata is not None:
+            manifest['acquisition'] = metadata
         os.replace(temp, output)
         try:
-            with manifest_path.open('x', encoding='utf-8') as handle:
+            with manifest_path.open('x', encoding='utf-8', newline='\n' if metadata is not None else None) as handle:
                 json.dump(manifest, handle, ensure_ascii=False, indent=2)
                 handle.write('\n')
         except Exception:

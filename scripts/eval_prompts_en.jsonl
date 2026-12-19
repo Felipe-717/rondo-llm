@@ -1,0 +1,16 @@
+{"kind":"arithmetic","prompt":"Calculate 37 + 28. End with \"Answer:\" and the number.","answer":65}
+{"kind":"arithmetic","prompt":"Calculate 104 - 59. End with \"Answer:\" and the number.","answer":45}
+{"kind":"arithmetic","prompt":"Calculate 13 × 7. End with \"Answer:\" and the number.","answer":91}
+{"kind":"arithmetic","prompt":"Calculate 168 ÷ 12. End with \"Answer:\" and the number.","answer":14}
+{"kind":"arithmetic","prompt":"Calculate (16 + 8) × 3. End with \"Answer:\" and the number.","answer":72}
+{"kind":"arithmetic","prompt":"Calculate 90 - 4 × 12. End with \"Answer:\" and the number.","answer":42}
+{"kind":"arithmetic","prompt":"Calculate 25% of 360. End with \"Answer:\" and the number.","answer":90}
+{"kind":"arithmetic","prompt":"Calculate (84 - 12) ÷ 9. End with \"Answer:\" and the number.","answer":8}
+{"kind":"word","prompt":"A theater has 9 rows of 14 seats. If 17 are empty, how many are occupied? End with \"Answer:\" and the number.","answer":109}
+{"kind":"word","prompt":"Julia reads 18 pages a day for 5 days. The book has 143 pages. How many pages are left? End with \"Answer:\" and the number.","answer":53}
+{"kind":"word","prompt":"A cyclist rides at 15 km per hour for 4 hours and then rides another 8 km. How many kilometers does she ride? End with \"Answer:\" and the number.","answer":68}
+{"kind":"word","prompt":"A ticket costs 24 euros. A group of 6 people gets a total discount of 14 euros. How many euros does the group pay? End with \"Answer:\" and the number.","answer":130}
+{"kind":"word","prompt":"A train leaves with 87 passengers. Then 23 get off and 16 get on. How many passengers are on board? End with \"Answer:\" and the number.","answer":80}
+{"kind":"word","prompt":"Eva has completed 60% of a 200-meter race. How many meters are left? End with \"Answer:\" and the number.","answer":80}
+{"kind":"word","prompt":"A tap pours 8 liters per minute into a tank that already holds 36 liters. How many liters will it hold after 7 minutes? End with \"Answer:\" and the number.","answer":92}
+{"kind":"word","prompt":"Each of 4 teams has 11 starters and 5 substitutes. How many players are there in total? End with \"Answer:\" and the number.","answer":64}

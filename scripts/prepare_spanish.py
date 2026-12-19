@@ -8,11 +8,11 @@ from pathlib import Path
 
 from rondo.data import prepare_jsonl, validate_dataset
 from scripts import acquire_data
-from scripts.acquire_spanish import SOURCES, training_tokenizer
+from scripts.acquire_spanish import EN_CHAT, EN_DOCUMENTS, SOURCES, training_tokenizer
 
 
 def verify_source(raw, stage):
-    chat = stage in ("sft", "dpo", "gsm-es")
+    chat = stage in ("sft", "dpo", "gsm-es", *EN_CHAT)
     path = raw.with_name(raw.name + ".manifest.json") if chat else raw / "acquisition_manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     repo, rev, config, license_text, _ = SOURCES[stage]
@@ -20,24 +20,32 @@ def verify_source(raw, stage):
             repo, rev, config, license_text):
         raise ValueError(f"unexpected source in {path}")
     if chat:
+        if stage in EN_CHAT:
+            if manifest["split"] != ("train_prefs" if stage == "dpo-en" else "train"):
+                raise ValueError(f"unexpected split in {path}")
+            if stage == "sft-en" and manifest["acquisition"]["everyday"] != list(SOURCES["everyday"][:4]):
+                raise ValueError(f"unexpected everyday source in {path}")
         count = manifest["counts"]["written"]
-        expected = "preference" if stage == "dpo" else "sft"
+        expected = "preference" if stage in ("dpo", "dpo-en") else "sft"
         if (manifest["format"] != expected or not count
                 or acquire_data._file_info(raw, count)["sha256"] != manifest["sha256"]):
             raise ValueError(f"corrupt or empty {raw}")
     return manifest
 
 
-DOCUMENT_STAGES = ("web", "wiki", "edu", "books", "en")
+DOCUMENT_STAGES = {"es": ("web", "wiki", "edu", "books", "en"),
+                   "en": EN_DOCUMENTS}
+REQUIRED = {"es": ("web", "wiki"), "en": DOCUMENT_STAGES["en"]}
 # Short license identifiers for prepared manifests; full terms live in acquisition_manifest.json.
 LICENSE_IDS = {"web": "ODC-By-1.0", "wiki": "CC-BY-SA-3.0/GFDL", "edu": "no declarada",
                "books": "dominio publico (editor)", "en": "ODC-By-1.0"}
+LICENSE_IDS.update({s: SOURCES[s][3] for s in DOCUMENT_STAGES["en"]})
 
 
-def verify_documents(root):
-    """Verify web, wiki and any other acquired document source; no text may repeat across them."""
+def verify_documents(root, profile="es"):
+    """Verify required and optional sources, rejecting duplicates across splits and sources."""
     seen, manifests = set(), {}
-    stages = [s for s in DOCUMENT_STAGES if s in ("web", "wiki") or (root / s).exists()]
+    stages = [s for s in DOCUMENT_STAGES[profile] if s in REQUIRED[profile] or (root / s).exists()]
     for stage in stages:
         raw = root / stage
         manifest = manifests[stage] = verify_source(raw, stage)
@@ -122,8 +130,9 @@ def prepare_sources(root, manifests):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--profile", choices=DOCUMENT_STAGES, default="es")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--verify-chat", choices=("sft", "dpo", "gsm-es"))
+    mode.add_argument("--verify-chat", choices=("sft", "dpo", "gsm-es", *EN_CHAT))
     mode.add_argument("--pilot-output", type=Path, help="derive a separate corpus with one window per document")
     parser.add_argument("--skip-docs", type=int, nargs="+", help="one per source present, in order web wiki edu books en")
     args = parser.parse_args()
@@ -131,14 +140,20 @@ def main():
         parser.error("--skip-docs requires --pilot-output")
     if args.verify_chat:
         training_tokenizer()
-        verify_source(args.root / (args.verify_chat + ".jsonl"), args.verify_chat)
+        stage = args.verify_chat
+        if args.profile == "en" and stage in ("sft", "dpo", "gsm-en"):
+            source = stage if stage == "gsm-en" else stage + "-en"
+            verify_source(args.root / (stage + ".validation.jsonl"), source)
+            verify_source(args.root / (stage + ".jsonl"), source)
+        else:
+            verify_source(args.root / (stage + ".jsonl"), stage)
         return
     root = args.root
-    manifests = verify_documents(root)
+    manifests = verify_documents(root, args.profile)
     if args.pilot_output:
         sample_pilot(root, args.pilot_output, args.skip_docs or [0] * len(manifests), manifests)
         root = args.pilot_output
-        manifests = verify_documents(root)
+        manifests = verify_documents(root, args.profile)
     prepare_sources(root, manifests)
 
 

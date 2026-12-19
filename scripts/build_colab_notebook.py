@@ -40,7 +40,8 @@ def code_files(root):
             if directory == "scripts" and path.name in EXCLUDED_SCRIPTS:
                 continue
             files[path.relative_to(root).as_posix()] = path.read_bytes()
-    for name in (*TEST_FILES, "scripts/eval_prompts.jsonl", "scripts/eval_chat.jsonl"):
+    for name in (*TEST_FILES, "scripts/eval_prompts.jsonl", "scripts/eval_chat.jsonl",
+                 "scripts/eval_prompts_en.jsonl", "scripts/eval_chat_en.jsonl"):
         files[name] = (root / name).read_bytes()
     lines = (root / REQUIREMENTS).read_text(encoding="utf-8").splitlines(keepends=True)
     kept = [line for line in lines if not line.startswith(LOCAL_REQUIREMENT_PREFIXES)]

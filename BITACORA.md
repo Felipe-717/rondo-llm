@@ -356,3 +356,15 @@ Entrada escrita por Claude (Opus 5.5), porque Luna no estaba disponible.
   - Las tasas reales de aceptación se medirán en el pod.
 - **Sin cambios de código.** Se listan 7 áreas por tocar. Nada descargado y gasto en nube USD 0.
 - **Siguiente paso.** Que Felipe decida inglés o español para el 1B. Si es inglés, implementar el perfil inglés.
+
+## 2026-12-18 (America/Bogota) - Perfil inglés para la corrida de 1B tokens
+
+Entrada escrita por Luna.
+
+- **Decisión.** Felipe eligió inglés para la corrida de 1B tokens. La receta de [RONDO_EN](docs/RONDO_EN.md) se activa con `PROFILE=en` en `scripts/rondo_es.sh`. El español sigue siendo el perfil predeterminado.
+- **Implementación.** El pre limita el número de lotes para respetar el tope de 1B tokens. La mezcla prevista es 45 % FineWeb-Edu dedup, 25 % DCLM, 15 % Cosmopedia v2, 10 % Wikipedia en inglés y 5 % FineMath 4+. Se añadieron trazas en inglés, un panel interno y diez tareas de evaluación.
+- **Objetivos pendientes de medir.** Se buscan 8.000 conversaciones de entrenamiento con al menos un intercambio completo y 2.000 pares de UltraFeedback. A partir de las muestras de [DATOS_INGLES](docs/DATOS_INGLES.md), se fijó el margen mínimo de DPO en 1 punto. Ninguno de los pares de la muestra que cabían en 512 tokens alcanzaba los 2 puntos propuestos inicialmente.
+- **Fuentes verificadas.** Se confirmaron las rutas de las nueve fuentes de pre y post mediante `HfApi.list_repo_files` con las revisiones fijadas, sin descargar shards.
+- **Verificación local.** En Windows con Python 3.12 y Torch en CPU, `python -m pytest -q tests --basetemp=tmp/pytest-codex` dio `280 passed, 11 skipped in 56.07s`. Pasaron `bash -n` y `git diff --check`. Se regeneró el notebook de Colab. Con el tokenizador SmolLM y semilla 0 se generaron en `tmp` 2.508 trazas sintéticas (2.000/200/200 para entrenamiento, validación y prueba, más 100/8 para GRPO). El máximo observado fue de 188 tokens.
+- **Entrega.** Sin ejecución en el pod ni gastos de nube. Los cambios quedaron sin commit por falta de permiso para crear `.git/index.lock`.
+- **Siguiente paso.** Medir en el pod la aceptación de cada fuente, comprobar el plan de lotes con los tokens disponibles y medir los tiempos de entrenamiento y evaluación.

@@ -1,4 +1,4 @@
-"""Plan or run a fresh Rondo-ES experiment. Always count full batches before WSD."""
+"""Plan or run a fresh Rondo experiment. Always count full batches before WSD."""
 
 import argparse
 from itertools import islice
@@ -23,6 +23,7 @@ def variant_config(config, variant):
 
 
 DEFAULT_MIX = {"web": 45, "edu": 20, "wiki": 15, "books": 10, "en": 10}
+ENGLISH_MIX = {"edu-en": 45, "dclm": 25, "cosmo": 15, "wiki-en": 10, "math": 5}
 
 
 def parse_mix(items):
@@ -38,34 +39,38 @@ def parse_mix(items):
     return mix
 
 
-def plan_batches(samples, group_size, context, target, sources=(PRIMARY, SECONDARY)):
+def plan_batches(samples, group_size, context, target, sources=(PRIMARY, SECONDARY), *, hard_cap=False):
     """Count the same atomic groups the trainer consumes, excluding partial tails."""
     if min(group_size, context, target) < 1:
         raise ValueError("group size, context and target must be positive")
     totals = {source: 0 for source in sources}
     steps = 0
+    rounded_down = False
     iterator = iter(samples)
     while sum(totals.values()) < target:
         group = list(islice(iterator, group_size))
         if len(group) < group_size:
+            break
+        if hard_cap and sum(totals.values()) + sum(len(ids) for _, ids, _ in group) > target:
+            rounded_down = steps > 0
             break
         for source, ids, _ in group:
             totals[source] += len(ids)
         steps += 1
     tokens = sum(totals.values())
     slots = steps * group_size * context
-    return {"steps": steps, "tokens": tokens, "by_source": totals, "target_met": tokens >= target,
+    return {"steps": steps, "tokens": tokens, "by_source": totals, "target_met": tokens >= target or rounded_down,
             "padding_fraction": 1 - tokens / slots if slots else None}
 
 
-def plan_mix(primary, secondary, context, group_size, target, fraction):
+def plan_mix(primary, secondary, context, group_size, target, fraction, *, hard_cap=False):
     """Two-source plan with the trainer's primary/secondary names."""
     weights = _mixture_weights(secondary, fraction)
     return plan_sources({PRIMARY: (primary, weights[PRIMARY]), SECONDARY: (secondary, weights[SECONDARY])},
-                        context, group_size, target)
+                        context, group_size, target, hard_cap=hard_cap)
 
 
-def plan_sources(sources, context, group_size, target):
+def plan_sources(sources, context, group_size, target, *, hard_cap=False):
     """Plan ``{name: (manifest.json, weight)}`` exactly as the trainer will mix it."""
     def samples(dataset, source):
         for window, cursor in dataset.iter_windows(context):
@@ -81,7 +86,9 @@ def plan_sources(sources, context, group_size, target):
             raise ValueError("use the pinned SmolLM tokenizer for every source")
     state = MixState(weights={name: weight for name, (_, weight) in sources.items()})
     stream = mix_samples({name: samples(ds, name) for name, ds in datasets.items()}, state=state)
-    plan = plan_batches(stream, group_size, context, target, sources=tuple(sources))
+    plan = plan_batches(stream, group_size, context, target, sources=tuple(sources), hard_cap=hard_cap)
+    if hard_cap:
+        plan["unused_tokens"] = target - plan["tokens"]
     plan["manifests"] = hashes
     return plan
 
@@ -93,8 +100,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="separate directory per variant and seed")
     parser.add_argument("--target-tokens", type=int, required=True)
     parser.add_argument("--variant", choices=VARIANTS, default="x3")
-    parser.add_argument("--mix", nargs="+", default=[f"{k}={v}" for k, v in DEFAULT_MIX.items()],
-                        help="token weights per source, first is primary (default: %(default)s)")
+    parser.add_argument("--profile", choices=("es", "en"), default="es")
+    parser.add_argument("--mix", nargs="+",
+                        help="token weights per source, first is primary")
     parser.add_argument("--mixed-fraction", type=float, help="final mixed fraction (default 0.25, or 1 with --depth-cycle)")
     parser.add_argument("--depth-cycle", type=int, nargs="+", help="custom recurring budgets, e.g. 2 2 3 2 3 3")
     parser.add_argument("--micro-batch", type=int, default=1)
@@ -122,7 +130,7 @@ def main():
     if mixed and not args.depth_cycle and args.accum_steps < 3:
         parser.error("mixed depth needs at least three accumulation microbatches")
     try:
-        mix = parse_mix(args.mix)
+        mix = parse_mix(args.mix) if args.mix else (ENGLISH_MIX if args.profile == "en" else DEFAULT_MIX)
     except ValueError as exc:
         parser.error(str(exc))
     config = variant_config(json.loads(args.config.read_text(encoding="utf-8")), args.variant)
@@ -133,12 +141,14 @@ def main():
         # Two sources keep the trainer's legacy primary/secondary names, checkpoints and plans.
         fraction = mix[names[1]] / sum(mix.values())
         primary, secondary = manifests.values()
-        plan = plan_mix(primary, secondary, config["context_length"], group, args.target_tokens, fraction)
+        plan = plan_mix(primary, secondary, config["context_length"], group, args.target_tokens, fraction,
+                        hard_cap=args.profile == "en")
         trainer_mix = dict(secondary_manifest_path=secondary, secondary_fraction=fraction)
     else:
         primary = manifests[names[0]]
         sources = {name: (manifests[name], mix[name]) for name in names}
-        plan = plan_sources(sources, config["context_length"], group, args.target_tokens)
+        plan = plan_sources(sources, config["context_length"], group, args.target_tokens,
+                            hard_cap=args.profile == "en")
         trainer_mix = dict(mix_sources=sources)
     steps = plan["steps"]
     plan.update(variant=args.variant, config=config, target_tokens=args.target_tokens, seed=args.seed,
